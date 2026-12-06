@@ -1,0 +1,33 @@
+---
+title: 混合搜索、AI 隐私护盾与 0 积分 BYOK
+description: 搜索算子速查、附件全文与向量检索、双向 PII 脱敏沙盒、个人文风学习与自有密钥接入。
+---
+
+## 混合搜索与高级算子
+
+在工作台任意位置按 `/` 聚焦搜索框，支持结构化过滤算子与 **`pg_trgm` 字面检索 + `pgvector` HNSW 语义检索 RRF（`k=60`）融合排序**：
+
+| 算子 | 示例 | 匹配范围 |
+| :--- | :--- | :--- |
+| `from:` | `from:alice@example.com` `from:"Alice Chen"` | 发件人邮箱或显示名 |
+| `to:` | `to:finance@example.com` | `To` 或 `Cc` 收件人 |
+| `subject:` | `subject:"Q4 预算"` | 邮件主题子串 |
+| `has:attachment` | `has:attachment`（或 `files`） | 含非内联文件附件的会话 |
+| `is:` | `is:unread`、`is:read`、`is:starred`、`is:unstarred` | 已读/未读或星标状态 |
+| `after:` / `before:` | `after:2026-01-01 before:2026-12-31` | 会话时间范围过滤 |
+| `"..."` | `"年度主服务协议"` | 精确短语匹配 |
+
+小于等于 **`2 MiB`** 的本地非内联附件（`.txt`、`.csv`、`.html`、`.docx`、`.xlsx`、`.pptx`、`.pdf`）会在入库时通过纯 Go 流式提取正文（含 `8 MiB` 解压防炸弹保护与 `4,000` 字符上限），无需外部解析服务即可直接搜到附件内容。
+
+## 双向 PII 隐私脱敏引擎
+
+1. **全站强制基线**：所有发往云端大模型的提示词与工具输出先经过 7 类校验器脱敏（邮箱 `EMAIL`、电话 `PHONE`、校验位身份证 `ID_CARD`、Luhn 银行卡 `BANK_CARD`、上下文验证码 `OTP`、`SECRET` 密钥/JWT/私钥/数据库连接串、`IP`）。
+2. **个人隐私增强（`设置 → 个人隐私增强`）**：可叠加自定义正则规则（如内部项目代号、客户编号），并在右侧 **实时脱敏预览沙盒**（`POST /api/v1/privacy/try-it`）当场验证效果。
+3. **流式无感还原**：占位映射加密保存在 Valkey 会话键（`privacy:sess:*`）中，模型流式返回时由 `StreamUnmasker` 实时还原真实值。
+
+## 个人文风学习、预拟草稿与 0 积分 BYOK
+
+- **个人写作风格学习（`设置 → 我的 AI`）**：抽样已发送邮件（需 `>= 3` 封），自动剥离引用与签名并强制脱敏后提炼语气画像，随时可查看和手改。
+- **可选自动预拟回复**：默认关闭（`auto_predraft_enabled = false`）；开启后仅对需要回复的收件箱会话生成 **未发送草稿**（`is_ai_predraft = true`，绝不自动发出）。
+- **自然语言生成规则（`设置 → 邮件规则`）**：用一句话描述分流条件，自动编译为确定性的 `MailRuleInput` 预览。
+- **`0` 积分自有密钥（BYOK）**：在 **设置 → 我的 AI** 切换至 BYOK 模式并填入公网 HTTPS OpenAI 兼容接口密钥（`KeyRing` 加密存储、`ForcePublicOnly: true` 防内网探测，云模式下消耗 **`0` 平台积分**）。

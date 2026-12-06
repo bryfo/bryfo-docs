@@ -1,0 +1,298 @@
+openapi: 3.1.0
+info:
+  title: Bryfo HTTP, SSE & Managed Mailserver API
+  version: 0.2.1
+  description: >
+    Canonical HTTP REST (`/api/v1`), Server-Sent Events (`/api/v1/events`), and Streamable HTTP
+    Model Context Protocol (`/mcp`) endpoints exposed by the Bryfo single-binary server.
+servers:
+  - url: https://mail.example.com
+    description: Self-hosted or cloud Bryfo instance origin
+tags:
+  - name: Infrastructure
+    description: Liveness, readiness, anti-indexing, and Prometheus scrape probes.
+  - name: Authentication
+    description: Session auth, TOTP 2FA, OIDC SSO, and 10-minute X-Bryfo-Step-Up elevation.
+  - name: Mail
+    description: Unified threads, hybrid search, Screener, The Feed, and RFC 8058 bulk unsubscribe.
+  - name: AI
+    description: Bidirectional PII-redacted AI briefs, personal writing style, rules compiler, and BYOK.
+  - name: MCP
+    description: Scoped Bearer token management and Streamable HTTP /mcp human-approval controls.
+  - name: Mailserver
+    description: Stalwart v1.2.1 JMAP domain provisioning, DNS checks, and self-claim mailboxes.
+security:
+  - SessionCookie: []
+components:
+  securitySchemes:
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: bryfo_session
+      description: HttpOnly, SameSite=Lax session cookie (7-day sliding TTL, 30-day cap).
+    BearerToken:
+      type: http
+      scheme: bearer
+      description: Scoped MCP token (`/mcp`) or Prometheus `METRICS_TOKEN` (`/metrics`).
+    StepUpToken:
+      type: apiKey
+      in: header
+      name: X-Bryfo-Step-Up
+      description: 10-minute session-bound elevation token minted via `POST /api/v1/auth/step-up`.
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [code, error]
+      properties:
+        code:
+          type: string
+          example: STEP_UP_REQUIRED
+        error:
+          type: string
+          example: Step-up authentication is required for this operation.
+        details:
+          type: object
+          additionalProperties: true
+paths:
+  /healthz:
+    get:
+      operationId: getHealthz
+      tags: [Infrastructure]
+      summary: Process liveness probe
+      security: []
+      responses:
+        '200':
+          description: Process is alive
+  /readyz:
+    get:
+      operationId: getReadyz
+      tags: [Infrastructure]
+      summary: PostgreSQL & Valkey readiness probe
+      security: []
+      responses:
+        '200':
+          description: Instance is ready to serve traffic
+        '503':
+          description: Instance is shutting down or backing stores are degraded
+  /api/v1/auth/step-up:
+    post:
+      operationId: issueStepUpToken
+      tags: [Authentication]
+      summary: Issue 10-minute session-bound X-Bryfo-Step-Up token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password:
+                  type: string
+                totp_code:
+                  type: string
+                recovery_code:
+                  type: string
+      responses:
+        '200':
+          description: Step-up token minted
+        '401':
+          description: Invalid credential or TOTP code
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/v1/threads:
+    get:
+      operationId: listThreads
+      tags: [Mail]
+      summary: List paginated threads with folder, label, and hybrid search filters
+      parameters:
+        - name: folder
+          in: query
+          schema:
+            type: string
+            enum: [inbox, awaiting, screener, snoozed, starred, sent, drafts, archive, spam, trash, all]
+        - name: account_id
+          in: query
+          schema:
+            type: string
+        - name: q
+          in: query
+          description: Structured operators (`from:`, `to:`, `subject:`, `has:attachment`, `is:unread`, `after:`, `before:`) + hybrid text query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+      responses:
+        '200':
+          description: Paginated thread list
+  /api/v1/feed:
+    get:
+      operationId: listNewsletterFeed
+      tags: [Mail]
+      summary: Stream chronological newsletter magazine cards (The Feed)
+      parameters:
+        - name: scope
+          in: query
+          schema:
+            type: string
+        - name: unread_only
+          in: query
+          schema:
+            type: boolean
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            maximum: 50
+      responses:
+        '200':
+          description: Sandboxed newsletter feed items with rewritten CID inline URLs
+  /api/v1/screener/decide:
+    post:
+      operationId: decideScreenerSender
+      tags: [Mail]
+      summary: Allow or block a first-time sender address or @domain
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pattern, decision]
+              properties:
+                pattern:
+                  type: string
+                  example: '@example.com'
+                decision:
+                  type: string
+                  enum: [allow, block]
+      responses:
+        '200':
+          description: Rule recorded and matching pending threads transitioned
+  /api/v1/subscriptions/bulk-unsubscribe:
+    post:
+      operationId: bulkUnsubscribeSenders
+      tags: [Mail]
+      summary: Execute bounded RFC 8058 One-Click unsubscribes via netguard
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [senders]
+              properties:
+                senders:
+                  type: array
+                  maxItems: 20
+                  items:
+                    type: string
+                archive_existing:
+                  type: boolean
+                  default: true
+      responses:
+        '200':
+          description: Per-sender unsubscribe execution summary
+  /api/v1/ai/digests/generate:
+    post:
+      operationId: generateAIDigest
+      tags: [AI]
+      summary: Generate an on-demand PII-redacted AI Inbox Brief
+      responses:
+        '200':
+          description: Synthesized brief with Needs Action and Updates & Reads highlights
+        '402':
+          description: Insufficient platform credits (`INSUFFICIENT_CREDITS`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/v1/privacy/try-it:
+    post:
+      operationId: previewPrivacyRedaction
+      tags: [AI]
+      summary: Preview bidirectional PII masking against site + personal overlay rules
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text:
+                  type: string
+                high_risk_only:
+                  type: boolean
+      responses:
+        '200':
+          description: Masked payload and entity breakdown
+  /api/v1/mcp/tokens:
+    post:
+      operationId: createMCPToken
+      tags: [MCP]
+      summary: Mint a scoped Bearer token for /mcp Streamable HTTP clients
+      security:
+        - SessionCookie: []
+        - StepUpToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scope]
+              properties:
+                name:
+                  type: string
+                  example: Claude Desktop
+                scope:
+                  type: string
+                  enum: [read_only, draft_only, confirm_write, full]
+                allowed_account_ids:
+                  type: array
+                  items:
+                    type: string
+                apply_privacy_filter:
+                  type: boolean
+                  default: true
+                expires_in_days:
+                  type: integer
+                  example: 90
+      responses:
+        '200':
+          description: One-time plaintext Bearer token and stored metadata record
+  /api/v1/mailserver/claim:
+    post:
+      operationId: claimManagedMailbox
+      tags: [Mailserver]
+      summary: Self-claim a managed mailbox on an active verified domain
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [domain_id, localpart]
+              properties:
+                domain_id:
+                  type: string
+                  format: uuid
+                localpart:
+                  type: string
+                  example: alice
+                display_name:
+                  type: string
+      responses:
+        '202':
+          description: Durable provisioning operation accepted (`OperationAccepted`)
+        '409':
+          description: Address unavailable, reserved prefix, or per-domain limit reached
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'

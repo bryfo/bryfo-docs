@@ -1,0 +1,30 @@
+---
+title: 托管自建邮局 API 契约（Rev 2）
+description: Stalwart v1.2.1 托管域名邮箱的路由、202 异步持久队列、前缀校验与错误码规范。
+---
+
+`/api/v1/admin/mailserver/*` 与 `/api/v1/mailserver/*` 全线响应均携带 `Cache-Control: no-store`、拒绝未知 JSON 字段（`DisallowUnknownFields`），并在所有事件与审计日志中屏蔽上游管理密钥与私钥。
+
+## 核心路由一览
+
+| 路径 | 方法 | Step-Up | 成功响应 |
+| :--- | :--- | :--- | :--- |
+| `/api/v1/admin/mailserver/config` | `GET` / `PUT` | `PUT` 需提权 | `200 ConfigResponse` |
+| `/api/v1/admin/mailserver/test` | `POST` | 是 | `200 ConnectionTest`（探测 `jmap`、`imap`、`smtp`） |
+| `/api/v1/admin/mailserver/domains` | `GET` / `POST` | `POST` 需提权 | `200 Page<Domain>` / `202 OperationAccepted` |
+| `/api/v1/admin/mailserver/domains/{id}/verify-dns` | `POST` | 是 | `200 Domain`（校验 `ownership`、`mx`、`spf`、`dkim`、`dmarc`） |
+| `/api/v1/admin/mailserver/mailboxes` | `GET` / `POST` | `POST` 需提权 | `200 Page<AdminMailbox>` / `202 OperationAccepted` |
+| `/api/v1/mailserver/claimable-domains` | `GET` | 否 | `200 ClaimableDomainsResponse` |
+| `/api/v1/mailserver/claim` | `POST` | 否 | `202 OperationAccepted`（支持 `Idempotency-Key` 幂等） |
+| `/api/v1/mailserver/mailboxes/{id}/reset-client-password` | `POST` | 是 | `200 ClientPasswordResponse`（仅 `self_hosted` 允许） |
+| `/api/v1/mailserver/mailboxes/{id}` | `DELETE` | 是 | `202 OperationAccepted` |
+
+## Localpart 格式与保留前缀规则
+
+用户自申领前缀须匹配 `1–64` 位小写 ASCII 字符且禁止连续点号 `..`：
+
+```regex
+^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$
+```
+
+内置自申领保留前缀（`startsWith` 语义拦截，仅管理员可指派）：`abuse`、`postmaster`、`mailer-daemon`、`root`、`admin`、`webmaster`、`hostmaster`、`noc`、`security`、`noreply`、`no-reply`、`system`、`support`、`billing`、`sales`、`info`、`contact`、`legal`、`privacy`、`dmarc`、`tlsrpt`、`autoconfig`、`autodiscover`、`bryfo`，并合并域名级 `custom_reserved_localparts`。

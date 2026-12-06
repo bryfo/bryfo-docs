@@ -1,0 +1,30 @@
+---
+title: Managed Mail Server Contract (Rev 2)
+description: Wire contract, durable 202 operations, localpart validation, and error codes for Stalwart v1.2.1 domain mailboxes.
+---
+
+All `/api/v1/admin/mailserver/*` and `/api/v1/mailserver/*` endpoints return `Cache-Control: no-store`, enforce `DisallowUnknownFields`, and redact upstream JMAP credentials and private keys.
+
+## Endpoints Summary
+
+| Route | Method | Step-Up | Response |
+| :--- | :--- | :--- | :--- |
+| `/api/v1/admin/mailserver/config` | `GET` / `PUT` | `PUT`: Yes | `200 ConfigResponse` |
+| `/api/v1/admin/mailserver/test` | `POST` | Yes | `200 ConnectionTest` (`jmap`, `imap`, `smtp`) |
+| `/api/v1/admin/mailserver/domains` | `GET` / `POST` | `POST`: Yes | `200 Page<Domain>` / `202 OperationAccepted` |
+| `/api/v1/admin/mailserver/domains/{id}/verify-dns` | `POST` | Yes | `200 Domain` (`ownership`, `mx`, `spf`, `dkim`, `dmarc`) |
+| `/api/v1/admin/mailserver/mailboxes` | `GET` / `POST` | `POST`: Yes | `200 Page<AdminMailbox>` / `202 OperationAccepted` |
+| `/api/v1/mailserver/claimable-domains` | `GET` | No | `200 ClaimableDomainsResponse` |
+| `/api/v1/mailserver/claim` | `POST` | No | `202 OperationAccepted` (supports `Idempotency-Key`) |
+| `/api/v1/mailserver/mailboxes/{id}/reset-client-password` | `POST` | Yes | `200 ClientPasswordResponse` (`self_hosted` only) |
+| `/api/v1/mailserver/mailboxes/{id}` | `DELETE` | Yes | `202 OperationAccepted` |
+
+## Localpart Validation Rules
+
+Self-claimed localparts must match `1–64` lowercase ASCII characters with no consecutive dots (`..`):
+
+```regex
+^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$
+```
+
+Built-in reserved prefixes (`startsWith` match) blocked from `self_claim` (assignable by admins only): `abuse`, `postmaster`, `mailer-daemon`, `root`, `admin`, `webmaster`, `hostmaster`, `noc`, `security`, `noreply`, `no-reply`, `system`, `support`, `billing`, `sales`, `info`, `contact`, `legal`, `privacy`, `dmarc`, `tlsrpt`, `autoconfig`, `autodiscover`, `bryfo`, plus per-domain `custom_reserved_localparts`.

@@ -1,0 +1,19 @@
+---
+title: 系统分层拓扑、存储去重与混合检索
+description: Go 单二进制分层边界、有界 IMAP 流式拉取、SHA-256 内容寻址去重与 RRF 混合搜索架构。
+---
+
+## 前后端分层与代码物理隔离
+
+- **Go 单文件后端（`backend/cmd/bryfo`）**：`internal/api/` 仅负责路由鉴权、入参校验与统一错误映射；多步事务、积分结算与协议状态机全部内聚在 `auth`、`mail`、`ai`、`privacy`、`storage`、`billing`、`mcp`、`netguard`、`ops`、`queue`、`settings` 与 `crypto` 领域包中。
+- **前端物理分包隔离（`web/src/`）**：普通工作台模块严禁直接或间接引入 `features/admin/*`，确保非管理员用户零下载管理视图、`admin.json` 语言包与 `recharts` 图表库。
+
+## 有界流式 IMAP 同步与分层 `IDLE`
+
+- **杜绝 `fetchCmd.Collect()` 内存暴涨**：所有邮件一律通过 `fetchCmd.Next()` 逐封流式读取，单封硬上限 **`35 MiB`**（超限邮件仅截取前 `64 KiB` 头与摘要），且数据库事务回滚时自动清理新写入的物理 Blob。
+- **高可靠 `IDLEManager`**：遵循 RFC 2177 每 **25 分钟** 发送 `DONE` 续期，重连成功立即重置指数退避，`UIDVALIDITY` 变更自动清空旧映射；`cloud` 模式下按 Valkey 活跃窗口动态分层维持连接。
+
+## SHA-256 内容寻址存储与混合检索
+
+- **跨邮件去重与两阶段 GC（`blob_objects`）**：本地与 S3/R2 统一按 `sha256/<2>/<2>/<sha256>` 引用计数存储，每 6 小时通过 `zeroed_at` + 1 小时宽限期 + `FOR UPDATE SKIP LOCKED` 清理无引用对象。
+- **RRF（`k=60`）混合排序**：融合 PostgreSQL `pg_trgm` 字面检索与 `pgvector` 余弦相似度（`<= 2000` 维使用 `vector` HNSW；`2001–4000` 维自动切换 `halfvec` HNSW 索引）。

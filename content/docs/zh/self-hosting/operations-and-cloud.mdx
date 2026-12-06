@@ -1,0 +1,40 @@
+---
+title: 生产运维、加密备份、密钥轮换与云模式
+description: 无停机密钥重加密、age 加密备份与异机演练、Prometheus/Grafana 监控及商业云运维规范。
+---
+
+## 无停机密钥轮换（`bryfo rotate-keys`）
+
+第三方敏感凭据（`mail_accounts`、`system_settings`、`users.totp_secret_enc`、`privacy_alias_configs`、`user_ai_configs` 及 Valkey `privacy:sess:*`）均带密钥版本号加密：
+
+1. 在 `.env` 将新密钥前置为版本 `2` 并保留旧版本 `1`：
+   `CREDENTIALS_ENCRYPTION_KEYS=2:<new-base64-32B>,1:<old-base64-32B>`
+2. 重建 `app` 容器后先跑 `--dry-run` 预检，再执行在线重加密：
+   ```bash
+   docker compose exec app /usr/local/bin/bryfo rotate-keys --dry-run
+   docker compose exec app /usr/local/bin/bryfo rotate-keys
+   ```
+
+## `age` 加密备份与灾难恢复演练
+
+`scripts/backup.sh` 与 `scripts/restore.sh` 生成带 `SHA256SUMS` 校验和的 `format_version: 2` 归档（含 PostgreSQL 自定义转储、本地 Blob 归档或 `rclone` S3 镜像，支持 `age` 公钥加密）：
+
+```bash
+# 生成加密快照
+./scripts/backup.sh
+
+# 无损预检归档完整性与恢复清单
+./scripts/restore.sh --dry-run ./backups/bryfo-backup-20261206T020000Z
+
+# 执行恢复并清空陈旧 Valkey 锁与会话状态
+./scripts/restore.sh --flush-valkey ./backups/bryfo-backup-20261206T020000Z
+```
+
+<Callout title="务必异地离线保管 CREDENTIALS_ENCRYPTION_KEYS" type="warn">
+数据库备份中保存的是密文。请将 `CREDENTIALS_ENCRYPTION_KEYS` 与 `AGE_KEY_FILE` 独立保存在 1Password 等密码库中——丢失主密钥将无法解密已备份的邮箱与网关凭据。
+</Callout>
+
+## 监控告警与商业云模式（`DEPLOYMENT_MODE=cloud`）
+
+- **Prometheus 与 Grafana**：通过 `Authorization: Bearer <METRICS_TOKEN>` 抓取 `GET /metrics`，直接导入 `deploy/monitoring/alerts.yml`（14 条告警规则）与 `deploy/monitoring/grafana-dashboard.json`。
+- **商业云模式要点**：严格仅信任异步签名回调（`/api/v1/webhooks/stripe`、`/api/v1/payments/callback/{provider}`）入账，采用整数分/美分双币种定价与先扣限时桶后扣永久池的双池账本，生产环境建议在反代层为 `/admin*` 叠加 VPN / Cloudflare Access / IP 白名单隔离。

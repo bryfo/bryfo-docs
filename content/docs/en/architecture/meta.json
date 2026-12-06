@@ -1,0 +1,11 @@
+{
+  "title": "Architecture & Security",
+  "description": "System topology, SHA-256 dedup, PII engine, netguard & ledger",
+  "icon": "ShieldCheck",
+  "root": true,
+  "pages": [
+    "index",
+    "privacy-and-security",
+    "commercial-ledger"
+  ]
+}

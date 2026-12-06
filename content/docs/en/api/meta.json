@@ -1,0 +1,12 @@
+{
+  "title": "API & MCP Reference",
+  "description": "HTTP /api/v1, real-time SSE, Streamable HTTP /mcp & OpenAPI",
+  "icon": "Terminal",
+  "root": true,
+  "pages": [
+    "index",
+    "sse-and-mcp",
+    "mailserver-contract",
+    "rest"
+  ]
+}

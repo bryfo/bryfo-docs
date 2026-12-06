@@ -1,0 +1,54 @@
+---
+title: 外部 MCP 代理、主题皮肤与快捷键
+description: 将 Claude、Cursor 或 Codex 接入 /mcp（支持写操作人工审批），切换 5 套主题皮肤并掌握全键盘操作。
+---
+
+## 接入外部 AI 代理（`/mcp`）
+
+Bryfo 在 `/mcp` 内置了符合 **Streamable HTTP** 规范的 MCP 服务端（`bryfo-mail` `v0.2.0`）。
+
+1. 打开 **设置 → MCP 与 Token**，点击 **创建 Token**（需通过密码或 TOTP 完成 `X-Bryfo-Step-Up` 验证）。
+2. 选择权限范围、允许访问的邮箱子集、有效天数，并保持 **启用出站隐私脱敏过滤（`ON`）**。
+3. 将生成的配置粘贴至 Claude Desktop、Claude Code、Cursor 或 Codex：
+
+```json
+{
+  "mcpServers": {
+    "bryfo": {
+      "url": "https://mail.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_BRYFO_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+### 四级权限域与人工审批闭环
+
+| 权限域（`scope`） | 读取与搜索 | 创建草稿（`create_draft`） | 写操作与发信（`send_email`、`archive_thread` 等） |
+| :--- | :--- | :--- | :--- |
+| `read_only` | 允许 | 拒绝 | 拒绝 |
+| `draft_only` | 允许 | 允许 | 拒绝 |
+| `confirm_write` *（推荐）* | 允许 | 允许 | 进入工作台 **MCP 待审批** 队列，需人工点击批准后才真正执行 |
+| `full` | 允许 | 允许 | 在授权邮箱范围内立即执行 |
+
+所有通过 `/mcp` 返回的邮件主题、发件人与正文均包裹在 `` `<untrusted_email_content>` `` 隔离标签内，防范间接提示词注入。
+
+## 主题皮肤、PWA 与快捷键速查
+
+- **5 套主题皮肤 × 3 种明暗模式**：内置 `High Contrast`（默认 WCAG AAA 高对比皮肤）、`Default`、`Glass`、`Mouve` 与 `Brutalism`，支持浅色、深色与跟随系统。
+- **离线 PWA 与 GDPR 导出**：支持安装为桌面/手机 PWA 并配置免打扰时段的 Web Push 推送；随时可在安全设置一键导出包含全量 `.eml` 的 GDPR `.zip` 数据包。
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `⌘ K` / `Ctrl K` | 打开命令面板（快速跳转文件夹、账号、设置与皮肤） |
+| `⌘ J` / `Ctrl J` | 展开 / 收起右侧 AI 邮件助手 |
+| `⌘ B` / `Ctrl B` | 折叠 / 展开左侧导航栏 |
+| `C` | 新建邮件 |
+| `/` | 聚焦混合搜索框 |
+| `J` / `K` | 切换下一封 / 上一封会话 |
+| `E` | 归档当前选中会话 |
+| `S` | 加星标 / 取消星标 |
+| `⌘ ↵` / `Ctrl ↵` | 发送邮件或回复 |
+| `?` | 打开快捷键速查弹窗 |

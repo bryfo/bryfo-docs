@@ -1,0 +1,44 @@
+---
+title: HTTP Conventions, CSRF, Step-Up & Error Codes
+description: Authentication cookies, X-Bryfo-Step-Up elevation, CSRF checks, Redis rate limits, and structured JSON errors.
+---
+
+- **Application REST Prefix**: `/api/v1`
+- **Streamable HTTP MCP**: `/mcp` (and `/mcp/*`)
+- **Probes & Telemetry**: `/healthz`, `/readyz`, `/robots.txt`, `/metrics`
+
+## Authentication & Headers
+
+| Header / Cookie | Scope | Behavior |
+| :--- | :--- | :--- |
+| `Cookie: bryfo_session` | Web & `/api/v1` | `HttpOnly`, `SameSite=Lax`, 7-day sliding TTL / 30-day cap (`Secure` when `COOKIE_SECURE=true`) |
+| `X-Bryfo-Step-Up: <token>` | High-risk user & `/admin/*` mutations | 10-minute session-bound token minted by `POST /api/v1/auth/step-up` (5-fail lockout per `(user, IP)`) |
+| `Authorization: Bearer <token>` | `/mcp` & `/metrics` | Scoped MCP token (`/api/v1/mcp/tokens`) or Prometheus `METRICS_TOKEN` |
+| `X-Bryfo-Timezone` | `/api/v1` | Client IANA timezone (`America/New_York`, `Asia/Shanghai`) for localized briefs & scheduling |
+
+## CSRF, Payload Caps & Error Envelope
+
+- Mutating cookie-authenticated requests (`POST`, `PUT`, `PATCH`, `DELETE`) reject `Sec-Fetch-Site: cross-site` and validate `Origin` / `Referer` against `APP_PUBLIC_URL`.
+- JSON bodies are capped at **`2 MiB`** (`JSONBodyLimitMiddleware`); multipart archive imports (`/api/v1/account/import`) cap at **`256 MiB`** and `2,000` messages.
+- Failing responses always serialize a structured JSON envelope (`Accept-Language` selects `en` or `zh-CN` fallback strings):
+
+```json
+{
+  "code": "INSUFFICIENT_CREDITS",
+  "error": "Insufficient AI credits to complete this request.",
+  "details": {
+    "required": 2
+  }
+}
+```
+
+### Common Machine Error Codes
+
+| HTTP | `code` | Trigger |
+| :--- | :--- | :--- |
+| `400` | `VALIDATION_ERROR` / `BYOK_SSRF_BLOCKED` / `API_KEY_REQUIRED_ON_ORIGIN_CHANGE` | Invalid payload, blocked private/metadata BYOK URL, or missing secret on origin change |
+| `402` | `INSUFFICIENT_CREDITS` | Depleted platform AI credit balance (`cloud` mode) |
+| `403` | `STEP_UP_REQUIRED` / `EMAIL_NOT_VERIFIED` / `STORAGE_QUOTA_EXCEEDED` | Missing `X-Bryfo-Step-Up`, unverified signup email, or plan storage cap reached |
+| `409` | `PRORATION_STATE_CHANGED` / `IDEMPOTENCY_CONFLICT` | Subscription changed mid-checkout or reused idempotency key with altered payload |
+| `429` | `RATE_LIMITED` | Endpoint or dual-dimension `(IP, email)` rate limit exceeded |
+| `503` | `EMERGENCY_READ_ONLY` | Admin blue-team circuit breaker active |

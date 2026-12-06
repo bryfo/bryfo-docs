@@ -1,0 +1,31 @@
+---
+title: Calm Triage, The Feed & AI Briefs
+description: Keep your primary Inbox quiet with Screener, newsletter magazine view, twice-daily AI briefs, and follow-up reminders.
+---
+
+Bryfo separates urgent human correspondence from automated newsletters, cold outreach, and background notifications.
+
+## First-Time Sender `Screener`
+
+When enabled in the **Screener** folder, messages from unknown external senders (absent from your prior `Sent` recipients, trusted senders, and allowlist) pause outside `Inbox`:
+- Suppresses Web Push alerts and skips automatic AI token spend until you decide.
+- Click **Allow** or **Block** for either the exact address (`alice@example.com`) or the entire domain (`@example.com`).
+
+## `The Feed` (Newsletter Magazine Stream)
+
+Approved newsletters and mailing lists (`List-Unsubscribe` headers or AI `newsletters` classification) flow into **The Feed**:
+- Continuous magazine-style reading view rendered inside CSP-sandboxed auto-resizing frames (`<iframe sandbox="allow-same-origin">`) with rewritten `cid:` inline images.
+- Filter by unread status, archive issues inline, or trigger one-click **RFC 8058 Unsubscribe**.
+
+## Twice-Daily & On-Demand `AI Briefs`
+
+Enable **AI Briefs** in **Settings → My AI**:
+- Synthesizes **Morning (`08:00–09:00`)** and **Evening (`18:00–19:00`)** summaries in your local timezone (or click **Generate Brief** on demand).
+- Splits threads into **Needs Action** vs. **Updates & Reads** under mandatory PII redaction, with a **One-Click Archive Low-Priority** button that syncs straight back to upstream IMAP.
+
+## Follow-Ups, Snooze, Undo Send & Bulk Unsubscribe
+
+- **`Awaiting Reply` Reminders**: Attach a `1d`, `3d`, or `7d` reminder when sending mail or viewing a thread. External replies clear the timer automatically; unanswered threads resurface at the top of `Inbox` when due.
+- **Undo Send (`<= 60s`) & Scheduled Send**: Outbound mail waits in a cancellable delivery queue (`8s` by default) before SMTP transmission, or schedules for an exact future timestamp.
+- **Subscription Audit (`⌘K` → Subscriptions)**: Inspect mailing lists by volume and read rate, then batch-unsubscribe (`<= 20` senders concurrently via `netguard`) and archive historical issues in one step.
+- **Private Thread Notes & iCal RSVP**: Attach local-only notes to any thread (never transmitted over SMTP) and reply `Accept` / `Tentative` / `Decline` to `.ics` invitations (`METHOD:REPLY`).

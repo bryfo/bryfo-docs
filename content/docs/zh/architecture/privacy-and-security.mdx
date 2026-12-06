@@ -1,0 +1,19 @@
+---
+title: 双向 PII 脱敏引擎与纵深安全防线
+description: 7 类校验器脱敏流水线、6 轮工具还原闭环、netguard 防 DNS 重绑定、CSP 媒体沙盒与密钥环加密。
+---
+
+## AI 双向隐私脱敏流水线（`internal/privacy`）
+
+1. **7 类确定性校验器 + 用户规则层**：精准识别并脱敏 `EMAIL`、`PHONE`、GB 11643-1999 校验位 `ID_CARD`、Luhn 校验 `BANK_CARD`、上下文门控 `OTP`、`SECRET` 凭据（API Key、JWT、数据库连接串、PEM 私钥）与 `IP`，并叠加只增不减的个人 `UserPrivacyOverlay` 规则。
+2. **加密会话表与 6 轮工具调用闭环**：占位映射以 AES-256-GCM 加密存入 Valkey（`privacy:sess:*`）。模型触发本地工具查询时执行 `UnmaskJSON` 查库，工具结果经 `MaskJSON` 重脱敏后再回传模型，最终响应流经带数字边界保护的 `StreamUnmasker` 实时还原。
+
+## 套接字级防 SSRF 与附件沙盒隔离
+
+- **`netguard.NewSafeDialContext`**：连接前预解析 DNS，阻断回环、RFC 1918 私网、CGNAT（`100.64.0.0/10`）、云元数据（`169.254.169.254`、`fd00:ec2::254`）、IPv6 ULA（`fc00::/7`）与多播地址，**直接拨号已校验的字面 IP** 彻底免疫短 TTL DNS 重绑定，并对最多 3 跳 HTTP 重定向逐跳复验。**用户 BYOK 接口无条件强制 `ForcePublicOnly: true`。**
+- **`SandboxMediaCSP` 与 PDF.js 画布隔离**：附件流、BIMI 图标与电子回单强制附加 `Content-Security-Policy: sandbox` 与 `nosniff`；SVG、HTML、JS、XML 与 PDF 强制 `Content-Disposition: attachment`（RFC 5987），前端 PDF 预览在独立 Web Worker 中渲染至 `<canvas>`。
+
+## 密码学、双因素防重放与防篡改审计
+
+- **Argon2id + 多版本 `KeyRing`**：口令使用 Argon2id 哈希；第三方密钥采用带 `key_version` 的 AES-256-GCM 信封加密，支持 `bryfo rotate-keys` 在线轮换。
+- **TOTP 防重放与可信代理边界**：已用 TOTP 验证码记入 `totp:used`（`120s` TTL）阻断重放；仅当直连对端匹配 `TRUSTED_PROXIES` 时才自右向左解析 `X-Forwarded-For`；`security_audit_logs` 由数据库触发器硬拦截 `DELETE` 与 `TRUNCATE`。

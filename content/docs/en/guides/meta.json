@@ -1,0 +1,13 @@
+{
+  "title": "Workspace Guides",
+  "description": "Mail triage, AI privacy shield, MCP agents & shortcuts",
+  "icon": "BookOpen",
+  "root": true,
+  "pages": [
+    "index",
+    "connecting-mail",
+    "calm-triage",
+    "search-and-ai",
+    "mcp-and-shortcuts"
+  ]
+}

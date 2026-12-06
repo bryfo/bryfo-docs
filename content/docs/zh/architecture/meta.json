@@ -1,0 +1,11 @@
+{
+  "title": "安全与系统架构",
+  "description": "分层拓扑、SHA-256 去重存储、双向 PII 引擎、netguard 防护与双池账本",
+  "icon": "ShieldCheck",
+  "root": true,
+  "pages": [
+    "index",
+    "privacy-and-security",
+    "commercial-ledger"
+  ]
+}

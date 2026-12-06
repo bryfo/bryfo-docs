@@ -1,0 +1,36 @@
+---
+title: 实时 SSE 事件流与内置 MCP 服务端
+description: /api/v1/events 推送契约与 bryfo-mail v0.2.0 暴露的 12 个 MCP 工具说明。
+---
+
+## 实时事件推送（`GET /api/v1/events`）
+
+已登录前端通过 `/api/v1/events`（`text/event-stream`）保持长连接，内置 **25 秒心跳** 与单用户 **最近 50 条事件断线补发**（`Last-Event-ID`）：
+
+| 事件名 | 关键字段 | 触发时机 |
+| :--- | :--- | :--- |
+| `thread.updated` | `thread_ids`、`action` | 新邮件入库、草稿发出、归档、稍后处理或跟进到期唤醒 |
+| `account.sync_status` | `account_id`、`sync_status`、`last_error` | IMAP `IDLE` 或增量同步状态变化 |
+| `ai.classify_progress` | `processed`、`total` | 后台批量分类进度更新 |
+| `ai.digest_ready` | `digest_id`、`period` | 早间、晚间或手动 `AI Brief` 生成完成 |
+| `mcp.approval_requested` | `action_id`、`tool`、`summary` | `confirm_write` 作用域下的外部代理操作等待人工审批 |
+| `session.revoked` | `reason` | 退出登录或管理员封禁时即时断开活动流 |
+
+## Streamable HTTP MCP（`/mcp`，`bryfo-mail` `v0.2.0`）
+
+通过 `Authorization: Bearer <token>` 认证。所有返回的邮件内容均包裹在 `` `<untrusted_email_content>` `` 隔离标签中，且当 Token 开启 `apply_privacy_filter = true` 时自动执行出站 PII 脱敏。
+
+| 工具名称 | 最低权限域 | 功能说明 |
+| :--- | :--- | :--- |
+| `list_accounts` | `read_only` | 列出当前 Token 授权可访问的邮箱账号 |
+| `list_threads` | `read_only` | 按文件夹、邮箱、标签或未读状态分页查询会话 |
+| `search_emails` | `read_only` | 执行支持高级算子的字面 + 向量混合 RRF（`k=60`）检索 |
+| `get_thread` | `read_only` | 读取单条会话内的完整邮件正文与附件元数据 |
+| `create_draft` | `draft_only` | 创建未发送草稿 |
+| `apply_label` | `confirm_write` / `full` | 添加或移除会话标签 |
+| `mark_read` | `confirm_write` / `full` | 标记已读或未读 |
+| `archive_thread` | `confirm_write` / `full` | 归档会话并同步上游 IMAP `MOVE` |
+| `snooze_thread` | `confirm_write` / `full` | 延后处理会话至指定时间 |
+| `trash_thread` | `confirm_write` / `full` | 移入废纸篓 |
+| `send_email` | `confirm_write` / `full` | 通过 SMTP 发送邮件 |
+| `delete_thread` | `confirm_write` / `full` | 彻底删除会话并同步上游 `EXPUNGE` |

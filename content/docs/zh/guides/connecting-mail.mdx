@@ -1,0 +1,28 @@
+---
+title: 连接邮箱账号与归档导入
+description: 接入 Gmail、Outlook、网易 163、QQ、飞书、iCloud、自定义 IMAP/SMTP 或自建域名邮箱。
+---
+
+打开 **设置（`⌘K` → 设置 → 邮箱账号）** 或点击左侧边栏 **添加新邮箱**，即可将多个邮箱汇聚到统一收件箱。
+
+## 支持的接入方式
+
+| 接入方式 | 支持服务商 | 说明 |
+| :--- | :--- | :--- |
+| **OAuth 2.0（`XOAUTH2`）** | Google（`Gmail` / Workspace）、Microsoft（`Outlook` / 365） | 管理员在 `/admin/security` 配好客户端凭据后支持一键授权；刷新令牌加密落盘并带分布式锁自动续期。 |
+| **内置服务商预设** | `Gmail`、`Outlook`、`飞书 LarkSuite`、`QQ 邮箱`、`网易 163 邮箱`、`iCloud Mail` | 自动填充 `993` / `465` / `587` 端口与已发送保存策略。开启两步验证的邮箱请填写应用专用密码或客户端授权码。 |
+| **自定义 IMAP/SMTP** | Fastmail、Migadu、Purelymail、Poste.io、Dovecot/Postfix、自托管局域网 Proton Bridge | 支持隐式 `TLS` 与 `STARTTLS`，底层由 `netguard` 防护 SSRF 与 DNS 重绑定。 |
+| **托管自建域名邮箱** | 实例在 `/admin/mailserver` 挂载的 `Stalwart v1.2.1` 域名 | 开放 `self_claim` 的域名可直接在添加邮箱弹窗中自助申领 `@your-domain.example` 地址。 |
+
+<Callout title="网易 163 / 126 邮箱排障提示（拉不到信 / Unsafe Login）">
+网易 Coremail 允许客户端通过 `IMAP LOGIN`（因此添加账号成功）并允许 `SMTP` 正常发信，但若安全策略触发会在 `SELECT INBOX` 拉取收件箱时拦截。请在 163 网页版 **设置 → POP3/SMTP/IMAP**：
+1. 确认开启 **IMAP/SMTP 服务**，密码栏填写 **客户端授权密码**（切勿填网页登录密码）；
+2. 将收取选项从默认的「最近 30 天」改为 **全部**；
+3. 若侧边栏邮箱旁出现红色感叹号提示 `Unsafe Login`，请登录网易账号安全中心放行本次新服务器 IP 登录。
+</Callout>
+
+## 签名、隐私中继别名与历史邮件导入
+
+- **单账号配置**：支持独立设置发件显示名、色标、富文本签名、`Send-As` 发件别名，以及 **撤回发送缓冲秒数**（`0–60` 秒，默认 `8` 秒）。
+- **SimpleLogin 与 Addy.io**：在 **设置 → 邮箱账号** 绑定 API Key 后，写信时可一键生成一次性转发别名。
+- **本地归档导入（`POST /api/v1/account/import`）**：支持上传 `.eml`、`.mbox` 或 `.zip` 归档（单次上限 `256 MiB` / `2,000` 封邮件），附件自动按 SHA-256 去重。

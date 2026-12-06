@@ -1,0 +1,54 @@
+---
+title: External MCP Agents, Themes & Shortcuts
+description: Connect Claude, Cursor, or Codex to /mcp with human-in-the-loop write approvals, switch theme skins, and master keyboard triage.
+---
+
+## Connecting External AI Agents (`/mcp`)
+
+Bryfo embeds a **Streamable HTTP MCP server** (`bryfo-mail` `v0.2.0`) at `/mcp`.
+
+1. Open **Settings → MCP** and click **Create Token** (requires `X-Bryfo-Step-Up` verification).
+2. Choose a scope, optional account subset, expiration, and **Apply Outbound Privacy Filter (`ON`)**.
+3. Add the snippet to Claude Desktop, Claude Code, Cursor, or Codex:
+
+```json
+{
+  "mcpServers": {
+    "bryfo": {
+      "url": "https://mail.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_BRYFO_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+### Scopes & Human Approval
+
+| Scope | Read / Search (`list_*`, `search_emails`, `get_thread`) | `create_draft` | Write / Send (`send_email`, `archive_thread`, `trash_thread`, etc.) |
+| :--- | :--- | :--- | :--- |
+| `read_only` | Allowed | Blocked | Blocked |
+| `draft_only` | Allowed | Allowed | Blocked |
+| `confirm_write` *(Recommended)* | Allowed | Allowed | Queues action in **MCP Approvals** for explicit human Approve / Reject |
+| `full` | Allowed | Allowed | Executes immediately on allowed accounts |
+
+All email content returned over `/mcp` is isolated inside `` `<untrusted_email_content>` `` tags to mitigate indirect prompt injection.
+
+## Appearance, PWA & Keyboard Shortcuts
+
+- **5 Theme Skins × 3 Modes**: `High Contrast` (default WCAG AAA), `Default`, `Glass`, `Mouve`, and `Brutalism` across `Light`, `Dark`, and `System`.
+- **Offline PWA & GDPR Portability**: Installable desktop/mobile PWA with VAPID Web Push quiet hours, plus one-click `.zip` GDPR archive export (`POST /api/v1/account/export`).
+
+| Shortcut | Action |
+| :--- | :--- |
+| `⌘ K` / `Ctrl K` | Open Command Palette |
+| `⌘ J` / `Ctrl J` | Toggle AI Assistant Sidebar |
+| `⌘ B` / `Ctrl B` | Collapse / expand navigation sidebar |
+| `C` | Compose new email |
+| `/` | Focus hybrid search input |
+| `J` / `K` | Next / previous thread |
+| `E` | Archive selected thread |
+| `S` | Star / unstar selected thread |
+| `⌘ ↵` / `Ctrl ↵` | Send message or reply |
+| `?` | Show keyboard shortcuts dialog |

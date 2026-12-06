@@ -1,0 +1,44 @@
+---
+title: HTTP 通用规范、CSRF、Step-Up 与错误码
+description: 会话 Cookie、X-Bryfo-Step-Up 提权头、CSRF 校验、Redis 限流矩阵与统一 JSON 错误信封。
+---
+
+- **业务 REST 前缀**：`/api/v1`
+- **Streamable HTTP MCP**：`/mcp`（及 `/mcp/*`）
+- **健康探针与指标**：`/healthz`、`/readyz`、`/robots.txt`、`/metrics`
+
+## 认证凭据与自定义请求头
+
+| 请求头 / Cookie | 适用范围 | 行为规范 |
+| :--- | :--- | :--- |
+| `Cookie: bryfo_session` | Web 与 `/api/v1` | `HttpOnly`、`SameSite=Lax`、7 天滑动续期 / 30 天硬上限（`COOKIE_SECURE=true` 时启用 `Secure`） |
+| `X-Bryfo-Step-Up: <token>` | 敏感用户操作与 `/admin/*` 写入 | 由 `POST /api/v1/auth/step-up` 签发的 10 分钟会话绑定令牌（单 `(user, IP)` 连续失败 5 次锁定） |
+| `Authorization: Bearer <token>` | `/mcp` 与 `/metrics` | 作用域受限的 MCP Token 或 Prometheus `METRICS_TOKEN` |
+| `X-Bryfo-Timezone` | `/api/v1` | 客户端 IANA 时区标识（如 `Asia/Shanghai`），用于早晚简报与定时上下文 |
+
+## CSRF、请求体上限与统一错误格式
+
+- 所有基于 Cookie 的状态变更请求（`POST`、`PUT`、`PATCH`、`DELETE`）强制拒绝 `Sec-Fetch-Site: cross-site`，并校验 `Origin` / `Referer` 与 `APP_PUBLIC_URL` 一致。
+- 普通 JSON 请求体上限为 **`2 MiB`**；归档导入（`/api/v1/account/import`）上限为 **`256 MiB`** 与 `2,000` 封邮件。
+- 所有失败响应统一返回结构化 JSON（根据 `Accept-Language` 返回英文或简体中文兜底文案）：
+
+```json
+{
+  "code": "INSUFFICIENT_CREDITS",
+  "error": "可用 AI 积分不足，请充值或切换自有密钥（BYOK）。",
+  "details": {
+    "required": 2
+  }
+}
+```
+
+### 核心机器错误码速查
+
+| HTTP | `code` | 触发场景 |
+| :--- | :--- | :--- |
+| `400` | `VALIDATION_ERROR` / `BYOK_SSRF_BLOCKED` / `API_KEY_REQUIRED_ON_ORIGIN_CHANGE` | 参数校验失败、BYOK 命中内网/元数据地址拦截、更换上游端点未重传密钥 |
+| `402` | `INSUFFICIENT_CREDITS` | 平台 AI 积分余额不足（`cloud` 模式） |
+| `403` | `STEP_UP_REQUIRED` / `EMAIL_NOT_VERIFIED` / `STORAGE_QUOTA_EXCEEDED` | 缺少有效提权头、邮箱未验证或超出套餐存储上限 |
+| `409` | `PRORATION_STATE_CHANGED` / `IDEMPOTENCY_CONFLICT` | 结账期间底层订阅变动或同一幂等键请求参数不一致 |
+| `429` | `RATE_LIMITED` | 触发路由限流或 `(IP, 邮箱哈希)` 双维度限流 |
+| `503` | `EMERGENCY_READ_ONLY` | 管理员已开启全站紧急只读熔断 |

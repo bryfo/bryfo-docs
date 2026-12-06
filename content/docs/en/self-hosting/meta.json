@@ -1,0 +1,13 @@
+{
+  "title": "Self-Hosting & Admin",
+  "description": "4-variable Docker deployment, /admin control plane, Stalwart & SRE runbook",
+  "icon": "Server",
+  "root": true,
+  "pages": [
+    "index",
+    "production-hardening",
+    "admin-console",
+    "stalwart-mailserver",
+    "operations-and-cloud"
+  ]
+}

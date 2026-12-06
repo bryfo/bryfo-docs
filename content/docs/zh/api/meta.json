@@ -1,0 +1,12 @@
+{
+  "title": "接口与 MCP 协议",
+  "description": "HTTP /api/v1 规范、SSE 事件流、内置 MCP 服务端与交互式 OpenAPI",
+  "icon": "Terminal",
+  "root": true,
+  "pages": [
+    "index",
+    "sse-and-mcp",
+    "mailserver-contract",
+    "rest"
+  ]
+}

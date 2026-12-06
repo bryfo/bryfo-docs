@@ -1,0 +1,13 @@
+{
+  "title": "使用指南",
+  "description": "邮箱接入、安静收件箱分流、AI 双向脱敏、MCP 代理与快捷键",
+  "icon": "BookOpen",
+  "root": true,
+  "pages": [
+    "index",
+    "connecting-mail",
+    "calm-triage",
+    "search-and-ai",
+    "mcp-and-shortcuts"
+  ]
+}

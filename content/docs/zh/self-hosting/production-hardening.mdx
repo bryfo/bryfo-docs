@@ -1,0 +1,39 @@
+---
+title: 生产加固编排、进程拆分与反向代理
+description: 只读容器沙盒、APP_MODE 拆分扩缩容，以及支持 SSE 流式直通的 Nginx/Caddy 反代模板。
+---
+
+## 生产加固栈（`deploy/docker-compose.yml`）
+
+面向公网部署建议使用 [`deploy/docker-compose.yml`](https://github.com/bryfo/bryfo/blob/main/deploy/docker-compose.yml)，开箱启用纵深容器防线：
+- 非 root 用户 `USER bryfo`、`read_only: true` 只读根文件系统（仅挂载 `tmpfs /tmp:size=128m`）、`cap_drop: [ALL]` 与 `no-new-privileges:true`。
+- 显式内存上限（`app: 1g`、`postgres: 1536m` + `shm_size: 256m`、`valkey: 512m` 且配置 `--maxmemory 384mb --maxmemory-policy noeviction`）与 `10m × 3` 日志轮转。
+
+<Callout title="切勿修改 Valkey 的 noeviction 策略" type="warn">
+将 `--maxmemory-policy noeviction` 改为 LRU/LFU 会随机驱逐 Asynq 队列任务、限流桶、撤回发送令牌与加密的 AI 隐私会话映射。
+</Callout>
+
+## 进程拆分拓扑（`APP_MODE`）
+
+- `APP_MODE=all` *（默认）*：单进程同时运行 HTTP API、SSE、`/mcp`、IMAP `IDLE` 与 Asynq Worker。
+- `APP_MODE=api`：无状态接入层，支持在七层反代后水平扩展。
+- `APP_MODE=worker`：独立后台任务消费进程（`critical:6`、`default:3`、`low:1`）、6 小时周期 GC，以及内部健康与指标监听（`WORKER_METRICS_ADDR`）。
+
+## 反向代理与 SSE 禁缓冲规则
+
+Bryfo 默认监听 `127.0.0.1:8080`。使用 Nginx 或 Caddy 终结 TLS 时，**必须关闭 `/api/v1/events` 与 `/api/v1/ai/conversations/*/messages` 的响应缓冲**：
+
+```nginx
+location ~ ^/api/v1/(events|ai/conversations/[^/]+/messages)$ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+}
+```

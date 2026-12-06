@@ -1,0 +1,36 @@
+---
+title: /admin 管理控制面与热配置
+description: 无需重启容器，在线配置 OIDC、邮箱 XOAUTH2、S3/R2 对象存储、AI 模型池与 5 大蓝队紧急熔断开关。
+---
+
+运行期策略统一加密存储在 PostgreSQL（`system_settings` 及业务表）中，并通过 Valkey Pub/Sub 实时广播到所有 `api` 与 `worker` 节点。
+
+## 二次提权校验（`X-Bryfo-Step-Up`）
+
+`/admin/*` 敏感写操作要求携带 **10 分钟有效、绑定当前会话的 `X-Bryfo-Step-Up` 令牌**（`POST /api/v1/auth/step-up`）：
+- 已开启 `totp_enabled = true` 的管理员强制校验动态 **6 位 TOTP 验证码**（或一次性恢复码）；否则校验本地密码或 5 分钟内的新鲜 OIDC 登录。
+- 15 分钟内连续失败 5 次将按 `(user, IP)` 锁定提权 15 分钟。
+- **更换端点防套取保护（`API_KEY_REQUIRED_ON_ORIGIN_CHANGE`）**：已存密钥绝不明文回显；修改上游 Base URL / Origin 时必须重新输入密钥。
+
+## 9 大 `/admin/*` 工作台速查
+
+| 路由 | 核心能力 |
+| :--- | :--- |
+| `/admin` | 14 天趋势看板、用户与邮箱总量、子系统健康概览 |
+| `/admin/users` | 用户检索、角色升降级、套餐/积分调整与 **5 路原子封禁**（同步吊销会话、断开 SSE、冻结 IDLE、驳回 MCP 审批并吊销 `/mcp` Token） |
+| `/admin/ai` | `@earendil-works/pi-ai` 模型目录、自定义网关、向量模型（`2001–4000` 维自动建 `halfvec` HNSW 索引）与计费单价 |
+| `/admin/privacy` | 全站强制出站 PII 脱敏基线（格式保留混淆 `obfuscate` 或占位符 `placeholder`） |
+| `/admin/infra` | SHA-256 去重统计、`Local` ↔ `S3 / R2 / Garage / OSS` 在线热切换、手动触发 GC 与运行态参数调优 |
+| `/admin/mailserver` | Stalwart v1.2.1 JMAP 连接探测、域名 DNS（所有权/MX/SPF/DKIM/DMARC）核验与托管邮箱管理 |
+| `/admin/security` | 注册策略、系统事务 SMTP、OIDC 单点登录、Google/Microsoft 邮箱 OAuth、Turnstile、封禁黑名单、**5 大紧急熔断开关**与防篡改审计日志 |
+| `/admin/plans` | *（云模式 / `BILLING_ENABLED=true`）* 中美双币种套餐配置与批量兑换码导出 |
+| `/admin/orders` | *（云模式 / `BILLING_ENABLED=true`）* Stripe / 支付宝 / 微信支付 V3 / 易支付网关、人工补单与快照回滚退款 |
+
+## 5 大蓝队紧急熔断开关
+
+可在 `/admin/security` 秒级生效（同时覆盖 HTTP、`/mcp` 与后台 Worker）：
+1. `emergency_read_only` —— 全站进入紧急只读模式，阻断用户写操作。
+2. `outbound_smtp_paused` —— 暂停全站用户外发 SMTP 与定时发送。
+3. `mcp_disabled` —— 全局关闭 `/mcp` 外部代理接入。
+4. `ai_disabled` —— 暂停站点 AI 对话、分类、简报与预拟草稿。
+5. `invite_and_oidc_register_paused` —— 冻结邀请码与 OIDC 自动注册。

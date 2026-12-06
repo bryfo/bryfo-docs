@@ -1,0 +1,16 @@
+---
+title: 商业双资金池账本与云存储经济学
+description: 整数分/美分双币种定价、只追加双池积分账本、Fail-Closed 支付回调与大附件按需流式缓存。
+---
+
+## 整数最小货币单位与双池并发结算
+
+- **严禁浮点数计钱**：法币最小单位（人民币 `分`、美元 `美分`）与 AI 积分在 PostgreSQL、Go 与 JSON 契约中全链路使用 `int64`，配合 `shopspring/decimal` 向上取整与 `min_charge_credits` 保底扣费。
+- **只追加 `credit_ledger` 与并发槽位控制**：
+  - 历史账本行严禁 `UPDATE` 或 `DELETE`，退款一律写反向冲正流水，并由唯一 `idempotency_key`（`ai:<requestID>`、`order:<orderNo>`、`redeem:<code>:<userID>`）保证幂等。
+  - AI 请求前置校验余额充足（不足返回 `402 INSUFFICIENT_CREDITS`），获取单用户 Valkey 并发槽（`lock:ai:slot:<uid>`，上限 2 路并发流），并在单笔 `SELECT ... FOR UPDATE` 事务内**优先扣减最快到期的赠送桶（`credit_buckets` `expires_at ASC`），再扣永久充值池（`paid_credits`）**。
+
+## Fail-Closed 支付回调与按需附件拉取
+
+- **仅信任签名异步回调入账**：浏览器同步跳转 `return_url` 绝不发货；仅验签通过的异步回调（`/api/v1/webhooks/stripe`、`/api/v1/payments/callback/{provider}`）或经 Step-Up 审计的管理员人工补单可在 `FOR UPDATE` 锁下核对实付金额、币种及升级差价前置快照（`409 PRORATION_STATE_CHANGED`）后幂等发放权益。
+- **云模式大附件按需流式缓存**：超出 `STORAGE_ONDEMAND_THRESHOLD_BYTES`（默认 `2 MiB`）的附件仅存元数据与 `imap_uid`/`imap_part_spec`（`stored_remotely = true`），用户点开时再从上游 IMAP 按需流式拉取（上限 `35 MiB`）并写入 7 天临时缓存。

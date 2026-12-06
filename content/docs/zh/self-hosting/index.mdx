@@ -1,0 +1,50 @@
+---
+title: 4 变量 Docker 快速启动
+description: 仅需 4 个基础环境变量即可拉起完整的自托管 Bryfo 实例。
+---
+
+Bryfo 自托管（`self_hosted`）**无需预先配置 S3 对象存储、OAuth 应用或 AI 密钥**即可直接收发邮件：开箱默认使用本地 SHA-256 去重存储（`/data/blobs`），其余扩展能力均可在登录 `/admin/*` 后热重载配置。
+
+## 1. 下载编排文件与环境变量模板
+
+```bash
+mkdir bryfo && cd bryfo
+curl -fsSLO https://raw.githubusercontent.com/bryfo/bryfo/main/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/bryfo/bryfo/main/.env.example -o .env
+chmod 600 .env
+```
+
+在 `.env` 中填入 **4 个必填启动项**：
+
+```dotenv
+DEPLOYMENT_MODE=self_hosted
+APP_PUBLIC_URL=https://mail.example.com
+POSTGRES_PASSWORD=<openssl rand -hex 24>
+CREDENTIALS_ENCRYPTION_KEYS=1:<openssl rand -base64 32>
+```
+
+## 2. 启动并检查就绪探针
+
+```bash
+docker compose up -d
+curl -fsS http://127.0.0.1:8080/readyz
+```
+
+<Callout title="避坑提醒：保持默认命名卷 mail-blobs 或为挂载目录赋权" type="warn">
+`bryfo` 容器默认以无特权用户 `USER bryfo` 运行。强烈建议保留默认的 Docker 命名卷 `mail-blobs:/data/blobs`。
+
+如果你将其改成了宿主机目录绑定挂载（如 `./blobs:/data/blobs`，默认属主为 `root`），未赋权时会出现拉不到邮件、报错 `permission denied`。只需执行一次即可修复：
+```bash
+docker compose exec -u 0 app chown -R bryfo:bryfo /data/blobs
+```
+</Callout>
+
+## 核心启动环境变量说明
+
+| 变量名 | 默认值 / 格式 | 用途 |
+| :--- | :--- | :--- |
+| `APP_PUBLIC_URL` | `https://mail.example.com` | 公网访问根地址（`https://` 自动启用 `COOKIE_SECURE`） |
+| `CREDENTIALS_ENCRYPTION_KEYS` | `1:<base64-32B>[,2:<base64-32B>]` | 多版本 AES-256-GCM 凭据加密密钥环（全零占位密钥启动即拒） |
+| `TRUSTED_PROXIES` | `127.0.0.1/32` | 允许透传 `X-Forwarded-For` / `X-Real-IP` 的反代网段 |
+| `DEPLOYMENT_MODE` | `self_hosted`（`self_hosted` \| `cloud`） | 单租户无限配额自托管模式 vs 多租户商业云模式 |
+| `BOOTSTRAP_ADMIN_EMAIL` / `PASSWORD` | 可选首次启动种子 | 首次启动自动创建初始管理员账号（拒绝弱口令 `ChangeMe123!`） |

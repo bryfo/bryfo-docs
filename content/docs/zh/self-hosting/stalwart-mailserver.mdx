@@ -1,0 +1,25 @@
+---
+title: 自建托管域名邮局（Stalwart v1.2.1）
+description: 通过可选的 Stalwart v1.2.1 JMAP Sidecar 编排自建域名邮箱与自动化 DNS 核验。
+---
+
+Bryfo 可通过 `/admin/mailserver` 基于标准 HTTP/JMAP（`urn:stalwart:jmap`）、IMAP 与 SMTP 协议编排自建域名邮局，同时保持 Bryfo 本体 100% MIT 开源边界清晰。
+
+## 1. 一键初始化 Sidecar
+
+```bash
+cd deploy
+./stalwart-bootstrap.sh mx.example.com
+docker compose -f docker-compose.yml -f docker-compose.mailserver.yml up -d
+```
+
+- **网络隔离**：`stalwart` 仅接入 `mailserver-internal` 网络（仅与 `app` 互通），与内部 `postgres` 和 `valkey` 物理隔离。
+- **持久化卷**：备份时请同时纳入 `stalwart-etc`（`/etc/stalwart`）与 `stalwart-data`（`/var/lib/stalwart`，`UID/GID 2000`）。
+- **零 `:80` / `:443` 端口冲突**：默认开放 `0.0.0.0:25`（入站 MX）及回环 `127.0.0.1:465` / `127.0.0.1:993`，并通过 `127.0.0.1:18095` 供 Nginx/Caddy 反代 ACME `/.well-known/acme-challenge/` 续签证书。
+
+## 2. 域名 DNS 核验与邮箱分配策略
+
+1. 在 `/admin/mailserver` 填入连接信息并点击测试（无副作用探测 JMAP、IMAP 与 SMTP）。
+2. 添加域名（支持 `ed25519` 或 `rsa2048` DKIM），按页面生成的期望值配置 `_bryfo-verify` TXT、`MX`、`SPF`、`DKIM` 与 `DMARC` 记录，点击 **核验 DNS**（直连 `25` 端口发信前请同步在云厂商后台配好 IPv4/IPv6 反向解析 **PTR**）。
+3. 分配策略支持仅管理员指派（`admin_only`）或验证通过后开放用户自助申领（`self_claim`，可限制最低套餐、单用户上限 `1–50`、配额与保留前缀）。
+4. `self_hosted` 模式下可按需开启外部客户端专用密码（`AppPassword`）；`cloud` 模式强制关闭外部直连以防绕过发信限流与熔断策略。
