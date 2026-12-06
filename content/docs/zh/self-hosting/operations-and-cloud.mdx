@@ -19,7 +19,7 @@ description: 无缝滚动升级与回滚、age 加密备份与异机灾备演练
 cd deploy
 docker compose pull app
 
-# 3. 重建 app 容器（自动加互斥锁执行 SQL 迁移 0001..0019 并校验 SHA-256 摘要）
+# 3. 重建 app 容器（自动加互斥锁执行 SQL 迁移 0001..0020 并校验 SHA-256 摘要）
 docker compose up -d app
 
 # 4. 验证存活与就绪探针（若修改了 BRYFO_HTTP_PORT 请替换 8080）
@@ -171,13 +171,27 @@ docker compose -f deploy/docker-compose.yml exec valkey valkey-cli BGREWRITEAOF
 
 ## 6. 多租户商业云运维要点（`DEPLOYMENT_MODE=cloud`）
 
-当开启 `DEPLOYMENT_MODE=cloud`（或 `BILLING_ENABLED=true`）时：
+当开启 `DEPLOYMENT_MODE=cloud`（或 `BILLING_ENABLED=true`）时，可在 **`/admin/plans`** 配置 CNY/USD 双币种套餐与兑换码，并在 **`/admin/orders -> 收款网关配置`** 在线加密接入四大支付渠道：
 
-1. **四大支付网关异步回调地址**（均豁免 CSRF，强制执行加密验签、订单金额/币种精确校验、`SELECT ... FOR UPDATE` 行锁与 `idempotency_key` 幂等入账）：
-   - **Stripe（`USD` 美元）**：`POST https://mail.example.com/api/v1/webhooks/stripe`
-   - **支付宝官方 RSA2（`CNY` 人民币）**：`POST https://mail.example.com/api/v1/payments/callback/alipay`
-   - **微信支付 V3（`CNY` 人民币）**：`POST https://mail.example.com/api/v1/payments/callback/wxpay`（须在 `/admin/orders` 配置微信平台证书映射，缺证默认拒绝）
-   - **易支付 EPay（`CNY` 人民币）**：`GET/POST https://mail.example.com/api/v1/payments/callback/epay`
+1. **四大收款网关配置要点与异步回调地址**（回调路由均豁免 CSRF，强制执行加密验签、实付金额与币种精确比对、升级差价前置状态校验、`SELECT ... FOR UPDATE` 行锁与 `idempotency_key` 幂等入账；浏览器同步回跳 `return_url` 仅作页面展示，绝不直接入账）：
+   - **Stripe 国际收款与自动续费订阅（`USD` 美元）**：
+     - 在 `/admin/orders` 填入 `Publishable Key (pk_...)`、`Secret Key (sk_...)` 与结算币种（`usd`）。
+     - 在 Stripe Dashboard -> **Developers -> Webhooks -> Add endpoint** 添加回调地址：
+       ```text
+       https://mail.example.com/api/v1/webhooks/stripe
+       ```
+     - **必选订阅事件（Events）**：勾选 **`checkout.session.completed`**（处理新购套餐、升级补差价与一次性点数包充值）与 **`invoice.paid`**（处理周期自动续费；后端会自动忽略 `subscription_create` 首单关联账单与 `$0` 客户门户变更单，绝不双倍发放点数），将生成的 `whsec_...` 填入 `Webhook Signing Secret`。
+     - 在 Stripe Dashboard 开启 **Customer Portal（客户门户）**，以便订阅用户在账单页自助更换银行卡或取消下期续费。
+   - **支付宝官方 RSA2（`CNY` 人民币）**：
+     - 在支付宝开放平台开通电脑网站支付/当面付并配置 RSA2（SHA256）密钥，在 `/admin/orders` 填入 `AppID`、**应用私钥（`private_key`）** 与 **支付宝公钥（`alipay_public_key`）**（勾选正式生产环境 `is_prod`）。
+     - **防填反提醒**：`alipay_public_key` 必须填写支付宝后台生成的 **「支付宝公钥」**，切勿误填你自己生成的「应用公钥」，否则异步回调验签必败。
+     - 异步通知回调地址（`notify_url`）：`POST https://mail.example.com/api/v1/payments/callback/alipay`
+   - **微信支付 V3（`CNY` 人民币）**：
+     - 填入微信支付 `商户号 (mch_id)`、关联 `AppID`、商户 API 证书序列号（`serial_no`）、商户私钥 PEM（`private_key`）以及 `32` 位 **APIv3 密钥（`apiv3_key`）**，并配置微信支付平台证书映射（缺失平台证书时回调默认安全拒绝）。
+     - 异步通知回调地址（`notify_url`）：`POST https://mail.example.com/api/v1/payments/callback/wxpay`
+   - **彩虹易支付标准协议（EPay，`CNY` 人民币）**：
+     - 填入网关地址（`gateway_url`）、商户 ID（`pid`）与商户密钥（`key`）。
+     - 异步通知回调地址（`notify_url`）：`GET/POST https://mail.example.com/api/v1/payments/callback/epay`
 2. **订单退款双步操作铁律（`POST /api/v1/admin/orders/{order_no}/refund`）**：
    - 在 `/admin/orders` 执行 **订单退款**（需 Step-Up 验证）仅原子扣回本地 `credit_ledger` / `credit_buckets` 积分并从 `prev_plan_snapshot` 回滚订阅前套餐状态（若用户已消耗部分积分返回 `409 REFUND_INSUFFICIENT_CREDITS`，勾选强制退款可将余额归零完成回滚）。
    - **系统绝不会自动调用上游支付渠道退款接口** —— 完成本地账本回滚后，请务必前往 Stripe / 支付宝 / 微信商户后台完成实际资金原路退回（及取消 Stripe 周期订阅）。

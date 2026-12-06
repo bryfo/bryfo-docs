@@ -47,7 +47,8 @@ Bryfo 内置全屏 `/admin/*` 管理控制台，支持**不改 `.env`、不重�
 
 1. 打开 **[Google Cloud Console](https://console.cloud.google.com/)** -> **APIs & Services -> Library**，搜索并启用 **Gmail API**。
 2. 进入 **Google Auth Platform / OAuth 同意屏幕**：
-   - 企业内部使用选 **Internal**；外部账号选 **External**（处于 *Testing* 测试阶段时，需在 **Test users** 中添加允许绑定的 Gmail 地址；面向公众正式运营前需提交 Google 审核）。
+   - 企业内部使用选 **Internal**（仅限本 Google Workspace 组织成员，免审核且刷新令牌长期有效）；
+   - 个人 Gmail 或跨组织选 **External**：注意处于 *Testing（测试）* 状态时，不仅需要在 **Test users** 中手动添加允许绑定的 Gmail 地址，**Google 还会强制让发出的 Refresh Token 在 7 天后过期**（导致每满 7 天邮箱断连提示重新授权）。个人/小团队私有自托管实例可在同意屏幕点击 **发布应用（Publish App）** 以解除 7 天过期限制；面向公众运营的商业云则需按 Google 要求提交敏感权限审核。
    - 添加权限范围：`openid`、`email`、`profile` 与 `https://mail.google.com/`。
 3. 进入 **凭据（Credentials）-> 创建凭据 -> OAuth 客户端 ID**（应用类型选 **`Web 应用`**）：
    - **已获授权的重定向 URI**：
@@ -71,7 +72,8 @@ Bryfo 内置全屏 `/admin/*` 管理控制台，支持**不改 `.env`、不重�
    - `openid`、`email`、`profile`、`offline_access`
    - `https://outlook.office.com/IMAP.AccessAsUser.All`
    - `https://outlook.office.com/SMTP.Send`
-4. 将 **应用程序（客户端）ID** 与 **客户端密码值** 填入 **`/admin/security -> 邮箱 OAuth 集成（XOAUTH2）`** 并保存。
+4. 将 **应用程序（客户端）ID** 与 **客户端密码值** 填入 **`/admin/security -> 邮箱 XOAUTH2 官方授权凭据`** 并保存。
+   - **注意事项**：① Microsoft Entra Web 重定向 URI 仅接受 `https://` 域名或本地 `http://localhost`（不支持内网裸 IP HTTP）；② 若绑定企业 M365 邮箱能收信但发信报 `535 5.7.139 SmtpClientAuthentication is disabled`，需企业管理员在 M365 管理中心为该成员开启 **经过身份验证的 SMTP（Authenticated SMTP）**。
 
 ### 2.4 S3 兼容对象存储对接参数表（`/admin/infra`）
 
@@ -90,6 +92,22 @@ Bryfo 内置全屏 `/admin/*` 管理控制台，支持**不改 `.env`、不重�
 
 - **系统发信 SMTP**：开启开放注册 6 位邮箱验证码、找回密码验证码及邮件安全告警前，必须先配置系统 SMTP（支持 `587` `starttls` 或 `465` `tls`）并点击 **发送测试邮件** 验证送达，防止开启强制邮箱验证后锁死新用户。
 - **Cloudflare Turnstile**：在 Cloudflare 控制台为你的 `APP_PUBLIC_URL` 域名创建 Turnstile 小组件，将 **Site Key** 与 **Secret Key** 填入 `/admin/security`，即可在注册与密码重置页启用无感防刷保护。
+
+### 2.6 配置站点 AI 模型池、向量检索与本地 Ollama / vLLM（`/admin/ai`）
+
+进入 **`/admin/ai`** 可在线配置全站共享的 AI 服务商、三大功能模型槽位、单用户每日防刷限额以及商业模式下的模型点数费率：
+
+1. **三大模型槽位分工**：
+   - **默认对话模型（Chat / Summarize / Compose）**：驱动右侧 AI 隐私助手、邮件摘要、AI 帮写、每日早晚 `AI 简报` 及个人写作风格提炼（推荐 `gpt-4.1-mini`、`claude-sonnet-4`、`deepseek-chat` 或 `gemini-2.5-flash`）。
+   - **默认分类模型（Classification）**：驱动新收邮件后台五分类（`primary` / `updates` / `newsletters` / `promotions` / `social`）与自然语言建规则，推荐高并发低延迟轻量模型（如 `gpt-4.1-nano`、`gemini-2.5-flash-lite`）。
+   - **语义向量模型（Embedding）**：驱动搜索栏 `AI Search` 跨语言语义检索与混合重排（若暂未配置，普通关键词与 `from:`/`has:` 等结构化算子搜索照常可用）。支持任意兼容 OpenAI `/v1/embeddings` 的接口：
+     - 维度 `<= 2000`（如 `bge-m3` `1024` 维、`text-embedding-3-small` `1536` 维）：自动构建 `pgvector` 标准 `vector` HNSW 索引；
+     - 维度 `2001–4000`（如 `text-embedding-3-large` `3072` 维、`gemini-embedding-001` `3072` 维）：自动构建 `halfvec` 半精度 HNSW 索引（突破标准 `vector` 2000 维索引上限）。
+2. **切换向量模型与在线平滑重建索引（Reindex）**：
+   - 当你更换 Embedding 模型或调整向量维度保存后，在 `/admin/ai` 点击触发向量重建：后台队列会异步分批为历史邮件生成新向量（工作台实时推送 `ai.reindex_progress` 进度），构建完成后自动切换激活索引；你也可以在页面中清理已退役的旧模型向量索引以释放空间。
+3. **自托管接入局域网 / 宿主机本地 Ollama 或 vLLM**：
+   - 在 `DEPLOYMENT_MODE=self_hosted` 模式下，系统默认开启 `AI_ALLOW_PRIVATE_ENDPOINTS=true`，允许管理员在 `/admin/ai` 填写私有网段 AI 地址（注：普通用户在个人设置填写的 BYOK 始终强制走公网 `strictPublicOnlyDialer`，不可填内网地址以防 SSRF）。
+   - **容器网络写法**：Docker 容器内的 `127.0.0.1` 指向容器自身而非宿主机。连接宿主机上的 Ollama 时，请为 Ollama 配置 `OLLAMA_HOST=0.0.0.0:11434`（或绑定 Docker 网桥 IP），并在 `/admin/ai` 的 Base URL 填入宿主机内网地址（如 `http://192.0.2.10:11434/v1`），API Key 填入任意非空占位符（如 `ollama`）即可保存。
 
 ---
 

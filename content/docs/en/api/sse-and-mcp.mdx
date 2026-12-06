@@ -13,12 +13,13 @@ Bryfo uses two Server-Sent Events (SSE) streams for real-time browser updates an
 - **Heartbeat & Revalidation**: Emits `: ping` comment lines every **`25` seconds** while re-verifying that the user account remains active and client IP is not blocklisted.
 - **Seamless Reconnect (`Last-Event-ID`)**: Every event is buffered in Valkey (`sse:backlog:<uid>`, capped at **`50` events** with a **`5`-minute TTL**). Supplying `Last-Event-ID` replays missed events automatically upon reconnect.
 
-### All 11 Workspace SSE Event Types
+### All 12 Workspace SSE Event Types
 
 | Event Name | Emitted When / Typical Payload Fields |
 | :--- | :--- |
 | `connected` | Initial stream handshake confirmation (`{"status": "ok"}`) |
 | `mail.new` | Newly synced or delivered email (`account_id`, `thread_id`, `message_id`, `subject`, `from`) |
+| `mail.otp` | Live arrival of an unread inbox email with a verification code sent within the last 15 minutes (`{"id": "", "payload": {"thread_id": "...", "otp_code": "482910"}}`; emitted via `PublishLive` and excluded from reconnect replay) |
 | `thread.updated` | Read/unread, star, archive, folder, label, snooze, or delete mutation (`thread_id`, `action`) |
 | `account.sync_status` | Mailbox sync/backfill transitions or IMAP/blob error updates (`account_id`, `sync_status`, `last_error`) |
 | `ai.classified` | Background AI category/priority assigned (`thread_id`, `category`) |

@@ -1,71 +1,190 @@
 ---
-title: Connecting Mailboxes, Provider Matrix & Archive Import
-description: Exact IMAP/SMTP presets, App Password & authorization code setup for Gmail, Outlook, NetEase 163, QQ, LarkSuite & iCloud, sync troubleshooting, aliases, and MBOX/ZIP import.
+title: Connecting Mailboxes, Per-Provider Setup & Archive Import
+description: Step-by-step setup and troubleshooting for Outlook/Microsoft 365, Gmail, QQ/Foxmail, Exmail, NetEase 163/126/Yeah, Feishu/LarkSuite, Aliyun QiYe, iCloud+, Fastmail & Proton Bridge, plus disposable aliases and MBOX/ZIP import.
 ---
 
-Open **Settings (`Cmd/Ctrl + K` -> Settings -> Accounts)** or click **Add Account** in the left sidebar to connect external or managed mailboxes. Every mailbox credential and OAuth refresh token is encrypted at rest using AES-256-GCM (`KeyRing`) and never returned in API responses.
+Open **Settings (`Cmd/Ctrl + K` -> Settings -> Accounts -> Add Account)** or click **Connect New Account** at the bottom of the left sidebar to connect external or managed mailboxes into a unified inbox. Every mailbox password, app password, and OAuth refresh token is encrypted at rest using AES-256-GCM (`KeyRing`) and never returned in API responses.
 
 ---
 
-## 1. Provider Configuration & Authorization Code Matrix
+## 1. Provider Quick-Reference Matrix
 
-| Provider | Method | IMAP Host & Port | SMTP Host & Port | `server_saves_sent` | How to Generate Credential |
+| Provider | Recommended Method | IMAP Host & Port | SMTP Host & Port | `server_saves_sent` | Credential Summary |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **Gmail / Google Workspace** | **Google OAuth** *(recommended)* or Preset | `imap.gmail.com` · `993` (`tls`) | `smtp.gmail.com` · `465` (`tls`) | `true` | Click **Connect with Google**; or enable 2-Step Verification at `myaccount.google.com/apppasswords` and create a **16-char App Password**. |
-| **Outlook / Microsoft 365** | **Microsoft OAuth** *(recommended)* | `outlook.office365.com` · `993` (`tls`) | `smtp.office365.com` · `587` (`starttls`) | `true` | Microsoft disables basic password IMAP for most accounts — use **Connect with Microsoft** (`XOAUTH2`). |
-| **NetEase 163 / 126 Mail** | Built-in `netease163` Preset | `imap.163.com` · `993` (`tls`) *(or `imap.126.com`)* | `smtp.163.com` · `465` (`tls`) *(or `smtp.126.com`)* | `true` | In 163 Webmail **Settings -> POP3/SMTP/IMAP**, enable **IMAP/SMTP**, generate a **Client Authorization Password**, and set **Sync Range to "All"** (default often limits to last 30 days). |
-| **QQ Mail / Foxmail** | Built-in `qq` Preset | `imap.qq.com` · `993` (`tls`) | `smtp.qq.com` · `465` (`tls`) | `false` | In QQ Webmail **Settings -> Accounts**, turn on **IMAP/SMTP service**, copy the **16-char Authorization Code**, and set **Receive Options to "All"**. |
-| **LarkSuite / Feishu Mail** | Built-in `larksuite` Preset | `imap.larksuite.com` · `993` (`tls`) *(Feishu CN: `imap.feishu.cn`)* | `smtp.larksuite.com` · `465` (`tls`) *(Feishu CN: `smtp.feishu.cn`)* | `true` | In Lark Mail web **Settings -> Third-Party Email Client**, enable IMAP/SMTP and generate a dedicated client password; username is your full work email. |
-| **iCloud Mail** | Built-in `icloud` Preset | `imap.mail.me.com` · `993` (`tls`) | `smtp.mail.me.com` · `587` (`starttls`) | `true` | Sign in to `appleid.apple.com` -> **Sign-In and Security -> App-Specific Passwords**; username is your primary `@icloud.com` / Apple ID email. |
-| **Fastmail** | Custom IMAP/SMTP | `imap.fastmail.com` · `993` (`tls`) | `smtp.fastmail.com` · `465` (`tls`) | `true` | Create a scoped `IMAP` + `SMTP` App Password in Fastmail **Settings -> Privacy & Security -> Integrations**. |
-| **Proton Mail Bridge** *(Self-Hosted LAN only)* | Custom IMAP/SMTP | Bridge LAN IP · `1143` (`starttls`) | Bridge LAN IP · `1025` (`starttls`) | `true` | Requires `DEPLOYMENT_MODE=self_hosted` (`MAIL_ALLOW_PRIVATE_SERVERS=true`) and valid TLS cert trust inside container. |
+| **Outlook / Hotmail / Microsoft 365** | **Microsoft OAuth** *(required / strongly recommended)* | `outlook.office365.com` · `993` (`tls`) | `smtp.office365.com` · `587` (`starttls`) | `true` | Microsoft retired password & legacy app-password IMAP for personal accounts — use **Connect Microsoft (Outlook / M365)** (`XOAUTH2`) |
+| **Gmail / Google Workspace** | **Google OAuth** *(preferred)* or Preset | `imap.gmail.com` · `993` (`tls`) | `smtp.gmail.com` · `465` (`tls`) | `true` | Click **Connect Google (Gmail)**; or enable 2-Step Verification and create a **16-char App Password** |
+| **QQ Mail / Foxmail / VIP** | Built-in `qq` Preset | `imap.qq.com` · `993` (`tls`) | `smtp.qq.com` · `465` (`tls`) | `false` | Enable **IMAP/SMTP** in QQ Webmail to generate a **16-char Authorization Code** and set sync range to **"All"** |
+| **Tencent Exmail (Work)** | Custom IMAP / SMTP | `imap.exmail.qq.com` · `993` (`tls`) | `smtp.exmail.qq.com` · `465` (`tls`) | `true` | Generate a **Client-Specific Password** under Exmail web **Settings -> Client Settings** |
+| **NetEase 163 / 126 / yeah.net** | Built-in `netease163` Preset | `imap.163.com` / `imap.126.com` / `imap.yeah.net` · `993` (`tls`) | `smtp.163.com` / `smtp.126.com` / `smtp.yeah.net` · `465` (`tls`) | `true` | Enable **IMAP/SMTP** in webmail to get a **Client Authorization Password**, and set receive range to **"All"** |
+| **LarkSuite / Feishu Mail** | Built-in `larksuite` Preset | Intl `imap.larksuite.com` / CN `imap.feishu.cn` · `993` (`tls`) | Intl `smtp.larksuite.com` / CN `smtp.feishu.cn` · `465` (`tls`) | `true` | Generate a dedicated password in webmail **Settings -> Third-Party Email Client** (override hosts for `feishu.cn`) |
+| **Aliyun QiYe Mail (Work)** | Custom IMAP / SMTP | `imap.qiye.aliyun.com` · `993` (`tls`) | `smtp.qiye.aliyun.com` · `465` (`tls`) | `true` | Generate a **Third-Party Client Security Password** in webmail **Account & Security** |
+| **iCloud Mail / iCloud+** | Built-in `icloud` Preset | `imap.mail.me.com` · `993` (`tls`) | `smtp.mail.me.com` · `587` (`starttls`) | `true` | Mint an **App-Specific Password** at `appleid.apple.com`; username must be your primary `@icloud.com` address |
+| **Fastmail** | Custom IMAP / SMTP | `imap.fastmail.com` · `993` (`tls`) | `smtp.fastmail.com` · `465` (`tls`) | `true` | Create an `IMAP` + `SMTP` scoped App Password under **Settings -> Privacy & Security -> Integrations** |
+| **Proton Mail Bridge** *(Self-Hosted)* | Custom IMAP / SMTP | Host LAN IP · `1143` (`starttls`) | Host LAN IP · `1025` (`starttls`) | `true` | `DEPLOYMENT_MODE=self_hosted` only; requires LAN listener in Bridge and Bridge CA cert trust inside container |
 
 <Callout title="What Does server_saves_sent Do?" type="info">
-Providers like Gmail, Outlook, and NetEase 163 automatically copy every SMTP-sent message into your `Sent` folder on the server (`server_saves_sent = true`), so Bryfo skips running a redundant `IMAP APPEND` that would create duplicate sent messages. Providers like QQ Mail and standard Dovecot/Postfix setups (`server_saves_sent = false`) rely on Bryfo to `APPEND` sent MIME messages into `Sent`.
+Providers such as Gmail, Outlook, Tencent Exmail, NetEase 163, and Aliyun QiYe automatically copy every SMTP-sent message into your `Sent` folder on the server (`server_saves_sent = true`), so Bryfo skips running a redundant `IMAP APPEND` that would create duplicate sent messages. Providers like personal QQ Mail and standard Dovecot/Postfix servers (`server_saves_sent = false`) rely on Bryfo to `APPEND` sent MIME messages into `Sent`. Built-in presets configure this flag automatically; check the table above when adding custom work mail servers.
 </Callout>
 
 ---
 
-## 2. Mailbox Connection & Sync Troubleshooting
+## 2. Step-by-Step Setup & Pitfalls by Provider
+
+### 2.1 Outlook / Hotmail / Live / Microsoft 365
+
+Microsoft has permanently retired basic password authentication for personal `@outlook.com`, `@hotmail.com`, and `@live.com` accounts as well as most Microsoft 365 tenants — **even legacy App Passwords generated in your Microsoft Account security portal will fail IMAP/SMTP login**. Always connect Outlook via **`OAuth2 (XOAUTH2)`**.
+
+- **One-Click User Setup** *(Bryfo Cloud, or self-hosted instances where an admin configured Microsoft OAuth)*:
+  1. Click **Connect New Account** in the left sidebar to open the **Connect Mail Account** dialog.
+  2. Under **OAuth2 (XOAUTH2) One-Click Connect** at the top, click **Connect Microsoft (Outlook / M365)**.
+  3. Sign in on Microsoft's authorization page with your personal Outlook or work M365 account and click **Accept**.
+  4. You are redirected back to Bryfo automatically as background sync begins.
+- **Self-Hosted Administrator Note**:
+  - If the **Connect Microsoft (Outlook / M365)** button is hidden, your instance does not have Microsoft Entra ID credentials configured yet. Follow [`/admin` Control Plane -> 2.3 Microsoft XOAUTH2](/docs/self-hosting/admin-console#23-microsoft-outlook--microsoft-365-xoauth2-adminsecurity) to register a Web app and paste the Client ID & Secret into `/admin/security` (hot-reloads live without container restarts).
+- **Two Common Microsoft 365 Work-Account Blockers**:
+  1. **Receiving works, but sending fails with `535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication is disabled`**: M365 tenants frequently disable per-mailbox SMTP submission by default. Ask your M365 administrator to open **Microsoft 365 Admin Center -> Users -> Active users -> [Your User] -> Mail -> Manage email apps**, enable both **IMAP** and **Authenticated SMTP**, and wait 5–15 minutes.
+  2. **"Need admin approval" screen during OAuth**: Your Entra ID tenant restricts user consent for third-party apps; an Entra administrator must click **Grant admin consent for [Organization]** on the app registration.
+
+---
+
+### 2.2 Gmail / Google Workspace
+
+- **Option A: Google OAuth One-Click Connect (Preferred)**
+  - Click **Connect Google (Gmail)** at the top of the **Connect Mail Account** modal to authorize in one click without managing App Passwords.
+  - **Self-Hosted Admin Pitfall (7-Day Token Expiry)**: In Google Cloud Console, if your OAuth consent screen uses **External** user type and stays in **Testing** publishing status, Google forcefully expires issued refresh tokens after **7 days** (causing accounts to enter `auth_required` weekly). For private self-hosted instances, click **Publish App** on the OAuth consent screen (or select **Internal** if all users belong to your Google Workspace organization).
+- **Option B: 16-Character App Password**
+  1. Enable **2-Step Verification** at [Google Account Security](https://myaccount.google.com/security).
+  2. Open the direct URL `https://myaccount.google.com/apppasswords` (Google hides this link from standard navigation menus).
+  3. Enter an app name (e.g., `Bryfo`), click **Create**, and copy the **16-character App Password**.
+  4. Select the `Gmail` preset in Bryfo, enter your Gmail address and the 16-character password, and click **Test & Save**. *(If Google reports that App Passwords are unavailable for your account, your Google Workspace admin has disabled them — use Google OAuth instead.)*
+- **Archive & `[Gmail]/All Mail` Behavior**: Archiving in Gmail removes the `INBOX` label while keeping the message in `[Gmail]/All Mail`. Bryfo detects RFC 6154 `\All` superset folders (`IsAllMailFolder`) automatically so archive actions sync two-way without double-counting messages.
+
+---
+
+### 2.3 QQ Mail / Foxmail / VIP & Tencent Exmail
+
+#### Personal QQ Mail (`@qq.com` / `@foxmail.com` / `@vip.qq.com`)
+1. Sign in to [QQ Webmail](https://mail.qq.com/) -> **Settings -> Accounts** (or **Settings -> Third-Party Services** in the updated UI).
+2. Enable **IMAP/SMTP service**, complete SMS verification, and copy the **16-character Authorization Code** (never enter your QQ login password).
+3. **Critical step**: On the same page, change **IMAP Receive Range** from "Last 30 days" to **"All"** and save changes.
+4. Select the `QQ Mail` preset in Bryfo. If you use a `@foxmail.com` or `@vip.qq.com` address, enter that full address in **Email Address** (leave Login Username blank so it defaults to that address) and keep `server_saves_sent` unchecked (`false`).
+
+#### Tencent Exmail (Work Mail)
+Tencent Exmail uses separate servers and sent-folder semantics from personal QQ Mail — do not use the personal `QQ Mail` preset:
+1. Sign in to [Exmail Webmail](https://exmail.qq.com/) -> **Settings -> Client Settings** -> generate a **Client-Specific Password** under Secure Login, and set sync range to **All**.
+2. In Bryfo, choose **Custom IMAP / SMTP** and expand **Advanced IMAP / SMTP Server Settings**:
+   - **IMAP Host**: `imap.exmail.qq.com`, Port `993`, Security `tls`
+   - **SMTP Host**: `smtp.exmail.qq.com`, Port `465`, Security `tls`
+   - **Login Username**: Your full work email (`name@company.example`)
+   - **Enable** `Server automatically saves sent mail` (`server_saves_sent = true`)
+
+---
+
+### 2.4 NetEase 163 / 126 / yeah.net Mail
+
+1. Sign in to NetEase Webmail (`mail.163.com`, `mail.126.com`, or `mail.yeah.net`) -> **Settings -> POP3/SMTP/IMAP**.
+2. Turn on **IMAP/SMTP Service**, complete SMS verification, and copy your **Client Authorization Password** (note: resetting your main web password can invalidate existing client authorization passwords).
+3. Scroll down on the same page and set **Client Mail Sync Range** to **"All"** (defaults to last 30 days).
+4. Select the `NetEase 163 Mail` preset in Bryfo:
+   - **For `@163.com`**: Enter your email and Client Authorization Password, then click **Test & Save**.
+   - **For `@126.com` or `@yeah.net` (Required Override)**: After choosing the `NetEase 163 Mail` preset, **click "Advanced IMAP / SMTP Server Settings"** and change `imap.163.com` / `smtp.163.com` to `imap.126.com` / `smtp.126.com` (or `imap.yeah.net` / `smtp.yeah.net`) before saving.
+5. **Fixing `Unsafe Login. Please contact kefu@188.com`**:
+   - Bryfo automatically sends NetEase's required RFC 2971 `IMAP ID` handshake across `163.com`, `126.com`, and `yeah.net`. When this error still appears on first connect, NetEase's anti-fraud engine flagged your server's IP as a new location: open the security alert email/SMS in NetEase Webmail (or `https://reg.163.com`), approve the login, and click **Sync Now** in Bryfo.
+
+---
+
+### 2.5 LarkSuite & Feishu Mail (`larksuite.com` vs. `feishu.cn`)
+
+1. **Workspace Prerequisite**: Open Lark/Feishu Webmail -> **Settings -> Third-Party Email Client**. If this tab is missing, ask your workspace admin to enable third-party IMAP/SMTP access in **Admin Console -> Product Settings -> Mail -> Public Mailbox / Client Access**.
+2. Generate and copy a **Dedicated Client Password**.
+3. Select the `LarkSuite` preset in Bryfo:
+   - **LarkSuite International (`larksuite.com`)**: Enter your work email and dedicated password directly.
+   - **Feishu China (`feishu.cn` — Required Override)**: Expand **Advanced IMAP / SMTP Server Settings** and replace the hosts with `imap.feishu.cn` (`993`, `tls`) and `smtp.feishu.cn` (`465`, `tls`), keeping `server_saves_sent` enabled.
+
+---
+
+### 2.6 Aliyun QiYe Mail (Alibaba Cloud Enterprise Mail)
+
+1. Sign in to Aliyun QiYe Webmail -> **Settings -> Account & Security -> Account Security -> Third-Party Client Security Password**, generate a dedicated password, and verify IMAP access + full history sync are enabled under **POP/IMAP Settings**.
+2. Select **Custom IMAP / SMTP** in Bryfo and configure:
+   - **IMAP Host**: `imap.qiye.aliyun.com`, Port `993`, Security `tls`
+   - **SMTP Host**: `smtp.qiye.aliyun.com`, Port `465`, Security `tls`
+   - **Login Username**: Your full work email address
+   - **Enable** `Server automatically saves sent mail` (`server_saves_sent = true`)
+
+---
+
+### 2.7 iCloud Mail & iCloud+ Custom Domains
+
+1. Sign in to [Apple Account (`appleid.apple.com`)](https://appleid.apple.com/) -> **Sign-In and Security -> App-Specific Passwords**, click `+`, and copy the generated `xxxx-xxxx-xxxx-xxxx` password.
+2. Choose the `iCloud Mail` preset in Bryfo (`imap.mail.me.com:993` `tls` / `smtp.mail.me.com:587` `starttls`).
+3. **Third-Party Apple ID Email Pitfall**:
+   - If your Apple ID login email is a third-party address (such as `user@gmail.com` or `user@qq.com`), **enter your primary `@icloud.com` address** in both **Email Address** and **Login Username** — Apple's SMTP server rejects outbound mail authenticated under non-Apple login aliases.
+4. **iCloud+ Custom Email Domains & Hide My Email**:
+   - To send from an iCloud+ custom domain (`hi@yourdomain.example`), enter `hi@yourdomain.example` as **Email Address** and expand **Advanced IMAP / SMTP Server Settings** to set **Login Username** to your underlying `xxx@icloud.com` address; add any extra custom-domain addresses under **Settings -> Accounts -> Send-As Aliases**.
+
+---
+
+### 2.8 Fastmail & Proton Mail Bridge (Self-Hosted LAN)
+
+- **Fastmail**: Go to **Settings -> Privacy & Security -> Integrations -> New app password**, grant `IMAP` + `SMTP` scopes, and connect via **Custom IMAP / SMTP** using `imap.fastmail.com:993` (`tls`), `smtp.fastmail.com:465` (`tls`), and `server_saves_sent = true`.
+- **Proton Mail Bridge (`DEPLOYMENT_MODE=self_hosted` only)**:
+  - Because Proton Mail is end-to-end encrypted, run the official **Proton Mail Bridge** daemon on your host or LAN and satisfy two Docker networking requirements:
+    1. **Reachable LAN / Bridge IP**: Inside the `bryfo` container, `127.0.0.1` refers to the container itself, not the Docker host. Enable LAN listening in Proton Bridge settings (or bind/forward to a host LAN IP reachable from the container; `self_hosted` permits private IPs by default via `MAIL_ALLOW_PRIVATE_SERVERS=true`).
+    2. **Root CA Trust**: Bryfo strictly validates TLS 1.2+ certificate chains (with no insecure TLS bypass). Export Bridge's local root certificate (`cert.pem` with matching host/IP SAN), mount it read-only into the `app` container, and point `SSL_CERT_FILE` to a bundle containing it; then connect on ports `1143` (IMAP `starttls`) and `1025` (SMTP `starttls`) using your Bridge-generated mailbox password.
+
+---
+
+## 3. Mailbox Connection & Sync Troubleshooting
 
 | Issue / Error Message | Cause | Solution |
 | :--- | :--- | :--- |
-| NetEase 163 error: **`Unsafe Login. Please contact kefu@188.com`** | NetEase blocks IMAP logins from unfamiliar server IPs or clients missing RFC 2971 `IMAP ID` | Bryfo automatically sends RFC 2971 `IMAP ID` on `163.com`/`126.com`/`yeah.net`; open the security SMS/email from NetEase or `reg.163.com` and approve new-IP client login, then click **Sync Now** |
-| Only the last 30 days of QQ or 163 emails appear | Upstream webmail defaults IMAP folder exposure to "Last 30 days" | Change **IMAP Receive Range -> All** in QQ / 163 webmail settings, then click **Backfill Historical Mail** in Bryfo `Settings -> Accounts` |
-| Account connects & sends mail, but **Inbox pulls 0 messages** and sent messages stay in **Drafts** | Self-hosted Docker `/data/blobs` was mounted as a `root`-owned host folder instead of named volume `mail-blobs`, causing `permission denied` on blob writes | Run `docker compose exec -u 0 app chown -R bryfo:bryfo /data/blobs` on the server, then click **Sync Now** |
-| `AUTHENTICATIONFAILED` on Gmail / QQ / 163 / iCloud | You entered your web login password instead of an App Password / Authorization Code | Generate a dedicated App Password / Client Authorization Code and update the account in `Settings -> Accounts` |
+| Outlook / M365 send error **`535 5.7.139 SmtpClientAuthentication is disabled`** | Per-user `Authenticated SMTP` is disabled in the Microsoft 365 tenant | Enable **Authenticated SMTP** for the mailbox in M365 Admin Center -> Active users -> Mail -> Manage email apps |
+| Google OAuth mailbox drops into `auth_required` every **7 days** | Self-hosted Google Cloud OAuth consent screen is in `External + Testing` mode (7-day refresh token cap) | Click **Publish App** on your Google Cloud OAuth consent screen (or use `Internal` for Google Workspace), then reconnect once |
+| NetEase 163/126 error **`Unsafe Login. Please contact kefu@188.com`** | NetEase flagged a first-time login from an unfamiliar server IP | Approve the new-IP login inside the NetEase security email/SMS or at `reg.163.com`, then click **Sync Now** |
+| Only the last 30 days of QQ or NetEase emails appear | Upstream webmail defaults IMAP folder exposure to "Last 30 days" | Change **IMAP Receive Range -> All** in upstream webmail settings, then click **Backfill Historical Mail** in Bryfo `Settings -> Accounts` |
+| Account connects & sends mail, but **Inbox pulls 0 messages** and sent messages stay in **Drafts** | Self-hosted Docker `/data/blobs` was mounted as a `root`-owned host folder instead of named volume `mail-blobs`, causing `permission denied` | Run `docker compose exec -u 0 app chown -R bryfo:bryfo /data/blobs` on the host, then click **Sync Now** |
+| `AUTHENTICATIONFAILED` on Gmail / QQ / 163 / iCloud / Feishu | Entered web login password instead of App Password, or forgot to override `126.com` / `feishu.cn` hosts in Advanced Settings | Generate a dedicated App Password / Authorization Code, and check IMAP/SMTP hostnames under Advanced Settings |
 | Private IP (`192.168.x.x` / `10.x.x.x`) rejected by `netguard` | `DEPLOYMENT_MODE=cloud` hard-blocks RFC 1918 / loopback mail servers to prevent multi-tenant SSRF | Private LAN mail servers are supported exclusively in `DEPLOYMENT_MODE=self_hosted` |
 
 ---
 
-## 3. Managed Domain Mailboxes (`@your-domain`)
+## 4. Managed Domain Mailboxes (`@your-domain`)
 
 When your administrator enables Stalwart managed domains (`/admin/mailserver`) with `allocation_mode = "self_claim"`:
 
-1. Open **Add Account -> Claim a Domain Mailbox**, pick an available domain, and enter your desired `localpart` (`1–64` lowercase ASCII characters `a-z`, `0-9`, `.`, `_`, `-`; no consecutive `..` or reserved prefixes like `admin` / `postmaster`).
+1. Open **Connect New Account -> Claim Site Mailbox**, pick an available domain, and enter your desired `localpart` (`1–64` lowercase ASCII characters `a-z`, `0-9`, `.`, `_`, `-`; no consecutive `..` or reserved prefixes like `admin` / `postmaster`).
 2. Bryfo provisions the mailbox over JMAP (`202 Accepted`) and connects it to your workspace automatically — no IMAP/SMTP hostnames or passwords to copy.
 3. *(Self-hosted only, if permitted by admin)* To use the same mailbox in Apple Mail or Thunderbird, open **Settings -> Accounts -> External Client Password** (requires `X-Bryfo-Step-Up`) to mint a one-time `AppPassword`.
 
 ---
 
-## 4. Per-Account Profiles, `Send-As` & Disposable Relay Aliases
+## 5. Per-Account Profiles, `Send-As` & Disposable Relay Aliases
 
 ### Signatures, Color Badges & `Send-As` Aliases (`Settings -> Accounts`)
-- Assign each mailbox a distinct **color dot**, **sender display name**, **rich HTML/text signature**, **Undo Send delay (`0–60s`)**, and custom **`Send-As` alias addresses** (verified on your upstream SMTP server).
+- Assign each mailbox a distinct **color dot**, **sender display name**, **rich HTML/text signature**, **Undo Send delay (`0–60s`)**, and custom **`Send-As` alias addresses** (verified on your upstream SMTP provider and selectable from the composer `From` picker).
 
-### SimpleLogin & Addy.io Disposable Privacy Aliases (`Settings -> Accounts / Privacy`)
-- Save your **SimpleLogin** or **Addy.io** API token (`PUT /api/v1/aliases/provider`, encrypted with `KeyRing`).
-- Generate fresh disposable relay aliases on the fly from the composer or `Settings`, toggle aliases active/inactive, and attach notes tracking which website each alias was created for.
+### SimpleLogin & Addy.io Disposable Privacy Aliases (End-to-End Workflow)
+Protect your real email address from sign-up spam and data breaches by connecting **SimpleLogin** (`https://app.simplelogin.io` or self-hosted) or **Addy.io** (`https://app.addy.io` or self-hosted):
+
+1. **Mint an API Key**:
+   - **SimpleLogin**: Open SimpleLogin Web -> **API Key**, enter a label (e.g., `Bryfo`), click **Create**, and copy the key.
+   - **Addy.io**: Open Addy.io Web -> **Settings -> API -> Create New Token**, and copy the personal access token.
+2. **Connect Provider in Bryfo**:
+   - Open **Settings -> Privacy Aliases** (`PUT /api/v1/aliases/provider`), choose `SimpleLogin` or `Addy.io`, keep the default official HTTPS endpoint (or enter your self-hosted base URL), and save your API key (encrypted via `KeyRing`).
+3. **Create, Label & Kill Aliases Instantly**:
+   - Mint random or custom-prefix relay aliases directly from the composer or **Privacy Aliases** panel with a note recording where you used each address.
+   - Incoming mail forwards straight into your inbox; if a vendor leaks your alias, toggle that single alias **Off** in **Settings -> Privacy Aliases** to drop spam at the relay edge while keeping your primary inbox untouched.
 
 ---
 
-## 5. Historical Mail Import & Portable GDPR Export
+## 6. Historical Mail Import & Portable GDPR Export
 
 ### Importing `.eml`, `.mbox`, or `.zip` Archives (`POST /api/v1/account/import`)
-1. Open **Settings -> Accounts -> Import Mail Archive** and select the target mailbox folder.
+1. Open **Settings -> Accounts -> Import Mail Archive** and select the target mailbox and folder.
 2. Upload a `.eml`, `.mbox` (Google Takeout / Thunderbird), or `.zip` bundle:
    - **Limits**: Up to **`256 MiB`** and **`2,000` messages** per upload (`5` imports per `10` minutes; ensure your Nginx/Caddy reverse proxy sets `client_max_body_size 260m`).
-   - Duplicate messages (matching `Message-ID`) and identical attachments (matching `SHA-256`) are deduplicated automatically.
+   - Duplicate messages (matching `Message-ID`) and identical attachments (matching `SHA-256`) are deduplicated automatically without triggering live arrival notifications.
 
 ### Exporting Your Complete Data Archive (`GET /api/v1/account/export`)
 1. Open **Settings -> Security -> Export Account Data** and complete **Step-Up Verification** (`X-Bryfo-Step-Up`).

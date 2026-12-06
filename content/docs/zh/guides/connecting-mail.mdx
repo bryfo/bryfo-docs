@@ -1,75 +1,196 @@
 ---
-title: 连接邮箱、各服务商参数表与归档导入
-description: Gmail、Outlook、网易 163/126、QQ 邮箱、飞书、iCloud 完整 IMAP/SMTP 参数与授权码获取步骤，同步故障排查、中继别名及 MBOX/ZIP 导入导出。
+title: 连接邮箱、各主流邮箱分步设置与归档导入
+description: Outlook/Microsoft 365、Gmail、QQ/Foxmail、腾讯企业邮、网易 163/126/yeah、飞书、阿里云企业邮、iCloud+、Fastmail 与 Proton Bridge 保姆级设置教程、排障指南、隐私别名及归档导入导出。
 ---
 
-打开 **设置（`Cmd/Ctrl + K` -> 设置 -> 邮箱账号）** 或点击左侧边栏底部的 **添加邮箱账号**，即可将多个外部邮箱或自建域名邮箱接入统一收件箱。所有邮箱密码、授权码与 OAuth 刷新令牌均使用 AES-256-GCM（`KeyRing`）加密存储，写入后绝不回显明文。
+打开 **设置（`Cmd/Ctrl + K` -> 设置 -> 邮箱账号 -> 添加新邮箱）** 或点击左侧边栏底部的 **连接新邮箱**，即可将多个外部邮箱或自建域名邮箱接入统一收件箱。所有邮箱密码、授权码与 OAuth 刷新令牌均使用 AES-256-GCM（`KeyRing`）加密存储，写入后绝不回显明文。
 
 ---
 
-## 1. 主流邮箱服务商参数与授权码获取速查表
+## 1. 主流邮箱服务商参数速查总表
 
-| 邮箱服务商 | 推荐方式 | IMAP 服务器与端口 | SMTP 服务器与端口 | `server_saves_sent` | 授权码 / 专用密码获取路径 |
+| 邮箱服务商 | 推荐连接方式 | IMAP 服务器与端口 | SMTP 服务器与端口 | `server_saves_sent` | 凭据要求摘要 |
 | :--- | :--- | :--- | :--- | :---: | :--- |
-| **Gmail / Google Workspace** | **Google OAuth** *（首选）* 或内置预设 | `imap.gmail.com` · `993`（`tls`） | `smtp.gmail.com` · `465`（`tls`） | `true` | 直接点击 **Google 一键连接**；或开启 Google 两步验证后前往 `myaccount.google.com/apppasswords` 生成 **16 位应用专用密码**。 |
-| **Outlook / Microsoft 365** | **Microsoft OAuth** *（强烈推荐）* | `outlook.office365.com` · `993`（`tls`） | `smtp.office365.com` · `587`（`starttls`） | `true` | 微软已普遍禁用基础密码登录 IMAP，请优先使用上方的 **Microsoft 一键连接**（`XOAUTH2`）。 |
-| **网易 163 / 126 邮箱** | 内置 `网易 163 邮箱` 预设 | `imap.163.com` · `993`（`tls`）*（126 填 `imap.126.com`）* | `smtp.163.com` · `465`（`tls`）*（126 填 `smtp.126.com`）* | `true` | 登录 163 网页版 **设置 -> POP3/SMTP/IMAP**，开启 **IMAP/SMTP 服务**获取**客户端授权密码**，并将下方的**收取邮件范围设为「全部」**（默认往往仅限近 30 天）。 |
-| **QQ 邮箱 / Foxmail** | 内置 `QQ 邮箱` 预设 | `imap.qq.com` · `993`（`tls`） | `smtp.qq.com` · `465`（`tls`） | `false` | 登录 QQ 邮箱网页版 **设置 -> 账户**，开启 **IMAP/SMTP 服务**生成 **16 位授权码**，并将收取选项改为 **「全部」**。 |
-| **飞书邮箱 / LarkSuite** | 内置 `LarkSuite` 预设 | 国际版 `imap.larksuite.com` / 国内版 `imap.feishu.cn` · `993`（`tls`） | `smtp.larksuite.com` / `smtp.feishu.cn` · `465`（`tls`） | `true` | 在飞书邮箱网页版 **设置 -> 第三方邮箱客户端** 中开启协议并生成专用密码，用户名填写完整企业邮箱地址。 |
-| **iCloud Mail** | 内置 `iCloud Mail` 预设 | `imap.mail.me.com` · `993`（`tls`） | `smtp.mail.me.com` · `587`（`starttls`） | `true` | 登录 `appleid.apple.com` -> **登录和安全 -> App 专用密码** 生成密码，用户名填主 `@icloud.com` / Apple ID 邮箱。 |
-| **Fastmail** | 自定义 IMAP/SMTP | `imap.fastmail.com` · `993`（`tls`） | `smtp.fastmail.com` · `465`（`tls`） | `true` | 在 Fastmail **Settings -> Privacy & Security -> Integrations** 创建勾选 `IMAP` 与 `SMTP` 的专用密码。 |
-| **Proton Mail Bridge** *（仅限内网自托管）* | 自定义 IMAP/SMTP | Bridge 局域网 IP · `1143`（`starttls`） | Bridge 局域网 IP · `1025`（`starttls`） | `true` | 仅支持 `DEPLOYMENT_MODE=self_hosted`（`MAIL_ALLOW_PRIVATE_SERVERS=true`）。 |
+| **Outlook / Hotmail / Microsoft 365** | **Microsoft OAuth** *（必选/强烈推荐）* | `outlook.office365.com` · `993`（`tls`） | `smtp.office365.com` · `587`（`starttls`） | `true` | 微软已停用个人号密码与传统应用密码 IMAP，请使用 **连接 Microsoft (Outlook / M365)** 一键授权 |
+| **Gmail / Google Workspace** | **Google OAuth** *（首选）* 或内置预设 | `imap.gmail.com` · `993`（`tls`） | `smtp.gmail.com` · `465`（`tls`） | `true` | 点击 **连接 Google (Gmail)**；或开启两步验证后生成 **16 位应用专用密码** |
+| **QQ 邮箱 / Foxmail / VIP** | 内置 `QQ 邮箱` 预设 | `imap.qq.com` · `993`（`tls`） | `smtp.qq.com` · `465`（`tls`） | `false` | 网页版开启 **IMAP/SMTP 服务**生成 **16 位授权码**，收取选项设为 **「全部」** |
+| **腾讯企业邮箱（Exmail）** | 自定义 IMAP / SMTP | `imap.exmail.qq.com` · `993`（`tls`） | `smtp.exmail.qq.com` · `465`（`tls`） | `true` | 网页版 **设置 -> 客户端设置** 生成**客户端专用密码**，用户名填完整企业邮箱 |
+| **网易 163 / 126 / yeah.net** | 内置 `网易 163 邮箱` 预设 | `imap.163.com` / `imap.126.com` / `imap.yeah.net` · `993`（`tls`） | `smtp.163.com` / `smtp.126.com` / `smtp.yeah.net` · `465`（`tls`） | `true` | 网页版开启 **IMAP/SMTP 服务**获取**客户端授权密码**，收取范围改为 **「全部」** |
+| **飞书邮箱 / LarkSuite** | 内置 `LarkSuite` 预设 | 国内版 `imap.feishu.cn` / 国际版 `imap.larksuite.com` · `993`（`tls`） | 国内版 `smtp.feishu.cn` / 国际版 `smtp.larksuite.com` · `465`（`tls`） | `true` | 网页版 **设置 -> 第三方邮箱客户端** 生成专用密码（国内飞书需在高级参数改域名） |
+| **阿里云企业邮箱** | 自定义 IMAP / SMTP | `imap.qiye.aliyun.com` · `993`（`tls`） | `smtp.qiye.aliyun.com` · `465`（`tls`） | `true` | 网页版 **账户与安全 -> 三方客户端安全密码** 生成专用密码 |
+| **iCloud Mail / iCloud+** | 内置 `iCloud Mail` 预设 | `imap.mail.me.com` · `993`（`tls`） | `smtp.mail.me.com` · `587`（`starttls`） | `true` | 在 `appleid.apple.com` 生成 **App 专用密码**，用户名填主 `@icloud.com` 邮箱 |
+| **Fastmail** | 自定义 IMAP / SMTP | `imap.fastmail.com` · `993`（`tls`） | `smtp.fastmail.com` · `465`（`tls`） | `true` | **Settings -> Privacy & Security -> Integrations** 创建勾选 `IMAP` + `SMTP` 的专用密码 |
+| **Proton Mail Bridge** *（仅自托管）* | 自定义 IMAP / SMTP | 宿主机内网地址 · `1143`（`starttls`） | 宿主机内网地址 · `1025`（`starttls`） | `true` | 仅限 `DEPLOYMENT_MODE=self_hosted`，需配置局域网监听与容器信任 Bridge 根证书 |
 
-<Callout title="什么是 server_saves_sent（服务器自动保存已发送）？" type="info">
-Gmail、Outlook、网易 163 等邮局在通过 SMTP 发信成功后，会自动在服务端的“已发送”文件夹生成副本（`server_saves_sent = true`），因此 Bryfo 不会重复执行 `IMAP APPEND` 以免出现两封一模一样的已发送邮件；而 QQ 邮箱及标准 Dovecot/Postfix 邮局（`server_saves_sent = false`）则由 Bryfo 自动将发出的 MIME 邮件写入远端 `Sent` 文件夹。内置预设已为你自动配好该开关。
+<Callout title="什么是 server_saves_sent（服务端发信后自动保存到“已发送”）？" type="info">
+Gmail、Outlook、腾讯企业邮、网易 163、阿里云企业邮等邮局在通过 SMTP 发信成功后，会自动在服务端的「已发送」文件夹生成一份副本（`server_saves_sent = true`），因此 Bryfo 不会重复执行 `IMAP APPEND`，避免出现两封一模一样的已发送邮件；而个人 QQ 邮箱及标准 Dovecot/Postfix 邮局（`server_saves_sent = false`）则由 Bryfo 自动将发出的 MIME 邮件写入远端 `Sent` 文件夹。使用内置预设时已自动配好该开关；使用「自定义 IMAP / SMTP」接入企业邮时请对照上表勾选。
 </Callout>
 
 ---
 
-## 2. 邮箱绑定与拉信常见排障指南
+## 2. 各主流邮箱分步设置与避坑详解
 
-| 现象 / 报错信息 | 根本原因 | 解决办法 |
-| :--- | :--- | :--- |
-| 网易 163 报错 **`Unsafe Login. Please contact kefu@188.com`** | 网易对新服务器公网 IP 触发异地安全风控或校验 RFC 2971 `IMAP ID` | Bryfo 已对网易系域名内置完整 `IMAP ID` 握手；请查看 163 收件箱/短信安全提醒或登录 `reg.163.com` 确认放行本次新 IP 客户端登录，随后点 **立即同步** |
-| QQ 邮箱或 163 邮箱只拉到了最近 30 天的邮件 | 网页版默认将 IMAP 收取范围限制为“最近 30 天” | 在 QQ / 163 网页版设置中将 IMAP 收取范围改为 **「全部」**，回到 Bryfo `设置 -> 邮箱账号` 点击 **拉取历史邮件（Backfill）** |
-| 邮箱绑定成功、发信对方也能收到，但**收件箱拉不到信、且发出的信留在草稿箱** | 自托管时将 Docker `/data/blobs` 改成了 `root` 属主的宿主机目录挂载，导致容器内 `bryfo` 用户写入文件报 `permission denied` | 在服务器执行 `docker compose exec -u 0 app chown -R bryfo:bryfo /data/blobs`，再点击 **立即同步** 即可恢复 |
-| 提示 `AUTHENTICATIONFAILED` 认证失败 | 误填了网页端登录密码而非客户端授权码 / App 专用密码 | 按上方表格前往邮箱网页设置生成客户端专用授权码后重新填入 |
-| 填写 `192.168.x.x` / `10.x.x.x` 内网邮局被拦截 | `DEPLOYMENT_MODE=cloud` 为防御多租户 SSRF 强制封禁私有网段 | 内网私有邮局仅在 `DEPLOYMENT_MODE=self_hosted` 下放行 |
+### 2.1 Outlook / Hotmail / Live / Microsoft 365
+
+微软已对个人 `@outlook.com`、`@hotmail.com`、`@live.com` 及绝大多数企业 Microsoft 365 账号**彻底停用 IMAP/SMTP 基础密码认证（即使在微软安全中心生成的传统“应用密码”同样无法登录 IMAP/SMTP）**。因此接入 Outlook 必须走 **`OAuth2 (XOAUTH2)` 现代认证**。
+
+- **普通用户一键连接步骤**（适用于官方云端版，或管理员已配好 OAuth 的自托管实例）：
+  1. 点击左侧边栏底部的 **连接新邮箱**，打开「连接邮箱账号」弹窗。
+  2. 在弹窗顶部 **OAuth2 (XOAUTH2) 一键连接** 区域，点击 **连接 Microsoft (Outlook / M365)**。
+  3. 跳转至微软官方登录页，输入你的个人 Outlook 或企业 M365 账号并点击 **接受（Accept）** 授予收发权限。
+  4. 自动跳回 Bryfo 后即完成绑定并启动后台同步。
+- **自托管管理员首次开启提示**：
+  - 如果弹窗顶部**没有显示**「连接 Microsoft (Outlook / M365)」按钮，说明当前自托管实例尚未填入 Microsoft Entra ID 应用凭据。请管理员先按 [`/admin` 管理控制台 -> 2.3 配置 Microsoft XOAUTH2](/zh/docs/self-hosting/admin-console#23-配置-microsoft-outlook--microsoft-365-一键-xoauth2-接入adminsecurity) 花 3 分钟创建 Web 应用并填入 `/admin/security`（保存即刻热生效，无需重启容器）。
+- **企业 Microsoft 365 账号两个常见拦截点**：
+  1. **能收信但发信报错 `535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication is disabled`**：微软企业租户常默认关闭单成员的 SMTP 客户端发信开关。请联系企业全局管理员进入 **Microsoft 365 管理中心 -> 用户 -> 活跃用户 -> 点击你的账号 -> 邮件 -> 管理电子邮件应用**，勾选开启 **IMAP** 与 **经过身份验证的 SMTP（Authenticated SMTP）**，等待约 5–15 分钟生效。
+  2. **授权页提示「需要管理员审批（Need admin approval）」**：说明企业 Entra ID 限制了员工自行授权第三方应用，需企业管理员在 Microsoft Entra 应用企业权限页点击 **代表组织授予管理员同意**。
 
 ---
 
-## 3. 自助认领托管域名邮箱（`@your-domain`）
+### 2.2 Gmail / Google Workspace
+
+- **方式一：Google OAuth 一键连接（首选）**
+  - 在「连接邮箱账号」弹窗顶部直接点击 **连接 Google (Gmail)** 完成网页授权，无需开启应用专用密码。
+  - **自托管管理员避坑（7 天掉线问题）**：在 Google Cloud Console 配置 OAuth 同意屏幕时，若用户类型选了 **External（外部）** 且发布状态停留在 **Testing（测试中）**，Google 会强制使发出的 Refresh Token 在 **7 天后失效**（表现为每满 7 天邮箱状态变为需重新授权）。个人或团队私有自建实例若不涉及公开审核，可在 OAuth 同意屏幕点击 **发布应用（Publish App）**（Google Workspace 企业内部直接选 **Internal** 即可永久有效）。
+- **方式二：16 位应用专用密码（App Password）**
+  1. 登录 [Google 账号安全性页面](https://myaccount.google.com/security)，确认已开启 **两步验证（2-Step Verification）**。
+  2. 直接浏览器打开直达地址 `https://myaccount.google.com/apppasswords`（Google 已将该入口从常规菜单折叠隐藏，直达链接最稳妥）。
+  3. 输入自定义名称（如 `Bryfo`）点击创建，复制生成的 **16 位字母专用密码**。
+  4. 回到 Bryfo 选择 `Gmail` 预设，填入完整 Gmail 地址与该 16 位密码，点击 **测试连接并保存**。*(注：若直达链接提示“此设置不可用于您的账号”，说明你所在的 Google Workspace 企业管理员禁用了应用专用密码，请改用方式一 Google OAuth。)*
+- **归档与标签行为说明**：Gmail 中的「归档」本质是移除 `INBOX` 标签并将邮件保留在 `[Gmail]/All Mail（所有邮件）`。Bryfo 内置了 RFC 6154 `\All` 虚拟全集文件夹识别（`IsAllMailFolder`），归档状态会双向同步回 Gmail，且不会把「所有邮件」里的同一封信重复计算两遍。
+
+---
+
+### 2.3 QQ 邮箱 / Foxmail / VIP 邮箱与腾讯企业邮箱
+
+#### 个人 QQ 邮箱（`@qq.com` / `@foxmail.com` / `@vip.qq.com`）
+1. 电脑浏览器登录 [QQ 邮箱网页版](https://mail.qq.com/)，点击顶部 **设置 -> 账户**（新版界面位于 **设置 -> 第三方服务**）。
+2. 向下找到 **POP3/IMAP/SMTP/Exchange/CardDAV/CalDAV 服务**，开启 **IMAP/SMTP 服务**，按提示完成密保短信验证，复制弹出的 **16 位授权码**（切勿填写 QQ 登录密码）。
+3. **关键一步**：在同一页面将 **收取选项 / IMAP 收取邮件范围** 从默认的「最近 30 天」修改为 **「全部」** 并点击底部保存更改。
+4. 在 Bryfo 选择 `QQ 邮箱` 预设：
+   - 若你日常使用 `@foxmail.com` 或 `@vip.qq.com` 地址收发信，「邮箱地址」可直接填写你的 `xxx@foxmail.com`（登录用户名留空默认同邮箱即可），填入 16 位授权码并点击 **测试连接并保存**（`server_saves_sent` 保持预设的**关闭**状态）。
+
+#### 腾讯企业邮箱（Exmail）
+腾讯企业邮箱与个人 QQ 邮箱服务器及发信存草稿机制不同，请勿混用个人 `QQ 邮箱` 预设：
+1. 登录 [腾讯企业邮箱网页版](https://exmail.qq.com/) -> **设置 -> 客户端设置** -> 在「安全登录」区域点击 **生成新密码**，复制生成的 16 位**客户端专用密码**；同时确认同页收取范围已设为 **收取全部邮件**。
+2. 在 Bryfo 弹窗选择 **自定义 IMAP / SMTP**，点击展开 **IMAP / SMTP 服务器高级参数**：
+   - **邮箱地址 / 登录用户名**：完整企业邮箱（如 `name@company.example`）
+   - **IMAP 主机**：`imap.exmail.qq.com`，端口 `993`，加密 `tls`
+   - **SMTP 主机**：`smtp.exmail.qq.com`，端口 `465`，加密 `tls`
+   - **勾选开启** `服务端发信后自动保存到“已发送”`（`server_saves_sent = true`）
+
+---
+
+### 2.4 网易 163 / 126 / yeah.net 邮箱
+
+1. 登录网易邮箱网页版（`mail.163.com` / `mail.126.com` / `mail.yeah.net`），点击顶部 **设置 -> POP3/SMTP/IMAP**。
+2. 开启 **IMAP/SMTP 服务**，按引导发送短信验证后设置/复制 **客户端授权密码**（注意：日后若重置网易网页登录密码，已生成的授权密码可能一并失效需重新生成）。
+3. 在同一页面下方找到 **客户端收取邮件列表范围**，将其改为 **「全部」**（默认通常仅暴露近 30 天邮件）。
+4. 在 Bryfo 弹窗选择 `网易 163 邮箱` 预设：
+   - **`@163.com` 账号**：直接填邮箱地址与客户端授权密码，点 **测试连接并保存**。
+   - **`@126.com` 或 `@yeah.net` 账号（必看）**：选中 `网易 163 邮箱` 预设后，**必须点击展开「IMAP / SMTP 服务器高级参数」**，把默认填入的 `imap.163.com` 和 `smtp.163.com` 改为对应的 `imap.126.com` / `smtp.126.com`（或 `imap.yeah.net` / `smtp.yeah.net`），否则会直接报账号认证失败。
+5. **首次连接报 `Unsafe Login. Please contact kefu@188.com` 的处理**：
+   - Bryfo 已针对网易全系域名自动发送合规的 RFC 2971 `IMAP ID` 客户端标识；出现该报错是因为网易对你的云服务器公网 IP 触发了首次异地客户端登录拦截。打开网易网页版收件箱里的「客户端登录安全提醒」邮件（或访问 `https://reg.163.com`），点击确认“是我本人操作”，回到 Bryfo 点击 **立即同步** 即可正常拉信。
+
+---
+
+### 2.5 飞书邮箱（国内版 `feishu.cn` vs 国际版 `larksuite.com`）
+
+1. **检查企业权限**：登录飞书邮箱网页版 -> 右上角齿轮 **设置 -> 第三方邮箱客户端**。若你的设置菜单中**没有**该选项，需先联系企业飞书管理员进入 **飞书管理后台 -> 产品设置 -> 邮箱 -> 公共邮箱设置** 开启允许成员使用第三方客户端协议（IMAP/SMTP）。
+2. 在「第三方邮箱客户端」页面生成一串**专用密码**并复制。
+3. 在 Bryfo 弹窗选择 `LarkSuite` 预设：
+   - **国际版 LarkSuite 企业**：直接填入完整企业邮箱与专用密码保存即可（默认预设为 `imap.larksuite.com` / `smtp.larksuite.com`）。
+   - **国内版飞书（Feishu）企业（必看）**：选中预设后，**点击展开「IMAP / SMTP 服务器高级参数」**，将 IMAP 主机改为 `imap.feishu.cn`（端口 `993`，`tls`），将 SMTP 主机改为 `smtp.feishu.cn`（端口 `465`，`tls`），登录用户名留空（默认完整企业邮箱），保持 `server_saves_sent` 开启后保存。
+
+---
+
+### 2.6 阿里云企业邮箱（Aliyun QiYe Mail）
+
+1. 登录阿里云企业邮箱网页版 -> 右上角 **设置 -> 账户与安全 -> 账户安全 -> 三方客户端安全密码**，点击生成并复制密码（同时在 **POP/IMAP 设置** 中确认已允许 IMAP 收信并同步全部邮件）。
+2. 在 Bryfo 弹窗选择 **自定义 IMAP / SMTP**，展开 **IMAP / SMTP 服务器高级参数**：
+   - **IMAP 主机**：`imap.qiye.aliyun.com`，端口 `993`，加密 `tls`
+   - **SMTP 主机**：`smtp.qiye.aliyun.com`，端口 `465`，加密 `tls`
+   - **登录用户名**：完整企业邮箱地址
+   - **勾选开启** `服务端发信后自动保存到“已发送”`（`server_saves_sent = true`）
+
+---
+
+### 2.7 iCloud Mail 与 iCloud+ 自定义域名
+
+1. 登录 [Apple 账号管理页 (`appleid.apple.com`)](https://appleid.apple.com/) -> **登录和安全 -> App 专用密码**，点击 `+` 号生成一组格式如 `xxxx-xxxx-xxxx-xxxx` 的专用密码。
+2. 在 Bryfo 选择 `iCloud Mail` 预设（`imap.mail.me.com:993` `tls` / `smtp.mail.me.com:587` `starttls`）。
+3. **第三方邮箱注册 Apple ID 的避坑规则**：
+   - 如果你的 Apple ID 登录名是早年用第三方邮箱（例如 `user@qq.com` 或 `user@gmail.com`）注册的，在 Bryfo 中**「邮箱地址」与「登录用户名」都必须填写你在 iCloud 邮件里开通的 `@icloud.com` 地址**（切勿填那个第三方注册邮箱，否则 Apple SMTP 会拒绝发信）。
+4. **iCloud+ 自定义域名与「隐藏邮件地址（Hide My Email）」**：
+   - 若使用 iCloud+ 绑定的个人域名邮箱（如 `hi@yourdomain.example`）：可在「邮箱地址」填写 `hi@yourdomain.example`，同时展开高级参数在「登录用户名」中填入你的主 `xxx@icloud.com` 地址；绑好后可在 **设置 -> 邮箱账号 -> 发件别名（Send-As）** 中添加其余自定义域名地址用于切换发件身份。
+
+---
+
+### 2.8 Fastmail 与 Proton Mail Bridge（内网自托管）
+
+- **Fastmail**：登录网页版进入 **Settings -> Privacy & Security -> Integrations -> New app password**，权限勾选 `IMAP` 与 `SMTP` 生成密码；在 Bryfo 选择 **自定义 IMAP / SMTP**，填入 `imap.fastmail.com:993`（`tls`）与 `smtp.fastmail.com:465`（`tls`），开启 `server_saves_sent`。
+- **Proton Mail Bridge（仅限 `DEPLOYMENT_MODE=self_hosted`）**：
+  - Proton Mail 采用端到端加密，需在宿主机或内网机器运行官方 **Proton Mail Bridge** 解密桥接进程，配置时须满足两项容器要求：
+    1. **容器网络可达**：Bryfo 容器内填 `127.0.0.1` 指向的是容器自身而非宿主机。请在 Bridge 设置中启用局域网连接（或绑定至 Docker 网桥可达的宿主机局域网 IP，自托管模式默认开启 `MAIL_ALLOW_PRIVATE_SERVERS=true`）。
+    2. **信任自签名 TLS 证书**：Bryfo 强制校验证书链（TLS 1.2+，不提供不安全的跳过证书开关）。若连接报 `x509: certificate signed by unknown authority`，请从 Proton Bridge 设置中导出本地根证书 `cert.pem`（确认证书 SAN 覆盖你填写的主机名/IP），只读挂载进 `app` 容器并通过环境变量 `SSL_CERT_FILE` 注入系统信任链，端口填 `1143`（IMAP `starttls`）与 `1025`（SMTP `starttls`），密码填 Bridge 界面生成的专属密码。
+
+---
+
+## 3. 邮箱连接与同步常见故障速查表
+
+| 现象 / 报错信息 | 根本原因 | 解决办法 |
+| :--- | :--- | :--- |
+| Outlook / M365 发信报 **`535 5.7.139 SmtpClientAuthentication is disabled`** | 企业 M365 租户关闭了该成员的 Authenticated SMTP 开关 | 企业管理员前往 M365 管理中心为用户勾选开启 **经过身份验证的 SMTP**，等待 5–15 分钟重试 |
+| Google OAuth 邮箱每隔 **7 天**自动变成 `auth_required` 需重连 | 自托管配置的 Google Cloud OAuth 同意屏幕处于 `External + Testing` 测试模式（Google 限制测试态刷新令牌 7 天过期） | 在 Google Cloud OAuth 同意屏幕点击 **Publish App**（或企业 Workspace 改选 `Internal`），再在 Bryfo 重新授权一次 |
+| 网易 163/126 报 **`Unsafe Login. Please contact kefu@188.com`** | 网易对新服务器 IP 触发首次异地客户端登录拦截 | 打开网易网页版安全提醒邮件/短信或 `reg.163.com` 确认本人登录，回到 Bryfo 点 **立即同步** |
+| QQ 邮箱或网易邮箱只拉到了最近 30 天的邮件 | 源邮局网页版默认把 IMAP 暴露范围限制在近 30 天 | 在网页版设置中将收取范围改为 **「全部」**，回到 Bryfo `设置 -> 邮箱账号` 点击 **拉取历史邮件（Backfill）** |
+| 绑定与发信都成功，但**收件箱拉不到信、且发出的信留在草稿箱** | 自托管将 Docker `/data/blobs` 挂成了 `root` 属主的宿主机目录，导致 `bryfo` 用户写盘报 `permission denied` | 在宿主机执行 `docker compose exec -u 0 app chown -R bryfo:bryfo /data/blobs`，随后点 **立即同步** |
+| 提示 `AUTHENTICATIONFAILED` 认证失败 | 填成了网页登录密码，或 `126.com` / 国内飞书未在高级参数修改主机名 | 生成客户端专用密码/授权码；`126.com`、`yeah.net`、`feishu.cn` 展开高级参数核对 IMAP/SMTP 主机名 |
+| 填写 `192.168.x.x` / `10.x.x.x` 内网邮局被 `netguard` 拦截 | `DEPLOYMENT_MODE=cloud` 强制阻断私有网段防止多租户 SSRF | 内网私有邮局仅在 `DEPLOYMENT_MODE=self_hosted` 下放行 |
+
+---
+
+## 4. 自助认领托管域名邮箱（`@your-domain`）
 
 当实例管理员配置了 Stalwart 自建邮局（`/admin/mailserver`）并将域名设为 `self_claim`（允许自助认领）后：
 
-1. 点击 **添加邮箱账号 -> 认领域名邮箱**，选择后缀域名并输入前缀 `localpart`（`1–64` 位小写字母 `a-z`、数字 `0-9`、`.`、`_`、`-`，禁止连续 `..` 或 `admin`/`postmaster` 等系统保留前缀）。
-2. 系统通过 JMAP 异步完成开户（`202 Accepted`）并自动接入工作台，全程无需手动填写任何 IMAP/SMTP 参数。
+1. 点击 **连接新邮箱 -> 申领本站邮箱**，选择后缀域名并输入前缀 `localpart`（`1–64` 位小写字母 `a-z`、数字 `0-9`、`.`、`_`、`-`，禁止连续 `..` 或 `admin`/`postmaster` 等系统保留前缀）。
+2. 系统通过 JMAP 异步完成开户（`202 Accepted`）并自动挂载至收件箱，全程无需手动填写任何 IMAP/SMTP 参数。
 3. *（仅限 `self_hosted` 且管理员开启外部客户端权限时）* 如需在手机自带邮件 App 或 Thunderbird 中同时收发该邮箱，可在 **设置 -> 邮箱账号 -> 重置外部客户端密码**（需 `X-Bryfo-Step-Up` 验证）生成一次性 `AppPassword`。
 
 ---
 
-## 4. 账号签名、发件别名（`Send-As`）与一次性隐私中继别名
+## 5. 账号签名、发件别名（`Send-As`）与一次性隐私中继别名
 
 ### 个性化签名、颜色徽标与 `Send-As` 别名（`设置 -> 邮箱账号`）
-- 可为每个邮箱单独设置**区分色圆点**、**发件人显示名**、**富文本签名**、**发送撤回等待秒数（`0–60` 秒）** 以及已在源邮局授权的 **`Send-As` 发件别名**。
+- 可为每个邮箱单独设置**账号色标圆点**、**发件人显示名**、**富文本签名**、**发送撤回等待秒数（`0–60` 秒）**，以及已在源邮局后台验证授权过的 **`Send-As` 发件别名**（写信时可在发件人下拉框自由切换）。
 
-### SimpleLogin 与 Addy.io 隐私中继别名（`设置 -> 隐私别名`）
-- 填入你的 **SimpleLogin** 或 **Addy.io** API Token（经 `KeyRing` 加密存储），即可在写信窗口一键生成一次性中继邮箱别名，随时停用泄露垃圾邮件的单个别名并记录用途备注。
+### SimpleLogin 与 Addy.io 一次性隐私中继别名（完整操作闭环）
+不想在注册各类网站或订阅电子报时暴露真实主邮箱？你可以接入 **SimpleLogin**（官方 `https://app.simplelogin.io` 或你的自托管实例）与 **Addy.io**（官方 `https://app.addy.io` 或你的自托管实例）：
+
+1. **获取 API Key**：
+   - **SimpleLogin**：登录 SimpleLogin 网页版 -> **API Key** 页面，输入名称（如 `Bryfo`）点击 **Create** 复制密钥。
+   - **Addy.io**：登录 Addy.io 网页版 -> **Settings -> API -> Create New Token** 复制访问令牌。
+2. **在 Bryfo 绑定服务商**：
+   - 打开 **设置 -> 隐私别名**（`PUT /api/v1/aliases/provider`），选择服务商（`SimpleLogin` 或 `Addy.io`），保持默认官方 Endpoint（自托管用户可改为自己的 HTTPS 实例根地址），粘贴 API Key 保存（经 `KeyRing` AES-256-GCM 加密存储）。
+3. **日常生成、备注与一键停用**：
+   - 在写信窗口或「隐私别名」设置面板中，填写备注用途（例如“某电商注册专用”）、可选自定义前缀与后缀域名，一键生成随机中继邮箱地址。
+   - 外部发往该中继别名的邮件会自动转发进你的主收件箱；一旦某个网站泄露名单导致垃圾邮件涌入，回到 **设置 -> 隐私别名** 找到该条别名并**关闭开关**，即可在上游网关层直接拒收，丝毫不影响你的真实主邮箱。
 
 ---
 
-## 5. 历史邮件归档导入与 GDPR 全量打包导出
+## 6. 历史邮件归档导入与 GDPR 全量打包导出
 
 ### 导入 `.eml` / `.mbox` / `.zip` 归档（`POST /api/v1/account/import`）
-1. 打开 **设置 -> 邮箱账号 -> 导入历史邮件**，选择目标邮箱与文件夹。
+1. 打开 **设置 -> 邮箱账号 -> 导入历史邮件**，选择目标邮箱与目标文件夹。
 2. 上传 `.eml` 单封邮件、Google Takeout / Thunderbird 导出的 `.mbox` 文件或 `.zip` 压缩包：
-   - **单次上限**：最大 **`256 MiB`**、最多 **`2,000` 封邮件**（每 10 分钟限 5 次；请确保 Nginx/Caddy 反代已配置 `client_max_body_size 260m`）。
-   - 相同 `Message-ID` 的邮件与相同 `SHA-256` 的附件会自动去重，不重复占用空间。
+   - **单次上限**：最大 **`256 MiB`**、最多 **`2,000` 封邮件**（每 10 分钟限 5 次；自托管使用 Nginx/Caddy 反代时请确认已配置 `client_max_body_size 260m`）。
+   - 相同 `Message-ID` 的邮件与相同 `SHA-256` 摘要的附件会自动去重，不重复占用存储空间，且导入历史邮件不会触发实时新邮件推送刷屏。
 
 ### 导出完整个人数据归档（`GET /api/v1/account/export`）
 1. 打开 **设置 -> 安全 -> 导出账户数据** 并完成 **Step-Up 二次验证**。
-2. 浏览器将直接下载标准 `.zip` 归档包，内含：
+2. 浏览器将流式下载标准 `.zip` 归档包，内含：
    - `mail.mbox` —— 标准 RFC 4155 格式的全量邮件原文
-   - `messages_metadata.json` —— 文件夹、标签、已读/星标状态及线程私密备注
+   - `messages_metadata.json` —— 文件夹、标签、已读/星标状态及会话私密备注
    - `contacts.json` —— 通讯录与自动收集的常用联系人
-   - `manifest.json` —— 导出时间、版本号与数据统计清单
+   - `manifest.json` —— 导出时间、架构版本号与条目统计清单

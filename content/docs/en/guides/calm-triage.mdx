@@ -1,6 +1,6 @@
 ---
-title: Calm Inbox — Screener, The Feed, AI Briefs & Follow-Ups
-description: Keep your primary Inbox quiet with first-time sender screening, magazine-style newsletter reading, twice-daily AI briefs, Awaiting Reply timers, Undo Send, rules, and iCal RSVP.
+title: Calm Inbox — Screener, The Feed, One-Click OTP & Follow-Ups
+description: Keep your primary Inbox quiet with first-time sender screening, magazine-style newsletter reading, outer one-click OTP copy, twice-daily AI briefs, Awaiting Reply timers, and iCal RSVP.
 ---
 
 Most inboxes fail because human conversations, SaaS newsletters, automated receipts, and cold outreach all land in one chronological pile. Bryfo separates them into dedicated, calm workflows.
@@ -73,3 +73,17 @@ Open **Command Palette (`Cmd/Ctrl + K`) -> Subscriptions** (`GET /api/v1/subscri
 - **Reusable Templates (`Settings -> Templates`)**: Insert saved response snippets directly from the composer toolbar.
 - **Private Thread Notes**: Attach yellow internal context notes (`POST /api/v1/threads/{id}/notes`) to any email thread — stored exclusively in Bryfo's database and **never transmitted over SMTP or visible to email recipients**.
 - **Inline Calendar RSVP**: `.ics` (`text/calendar`) invitations render an interactive event card (title, organizer, timezone-adjusted start/end, location, attendees) with one-click **Accept**, **Tentative**, and **Decline** (`METHOD:REPLY`).
+
+---
+
+## 7. Outer One-Click Verification Code (OTP) Copy
+
+When verification codes arrive, you can copy them straight from the outer list without opening the email or breaking your reading flow:
+
+- **Three Coordinated Surfaces**:
+  1. **Thread List & `AI Search` Pills**: Threads whose latest inbound message contains a recognized code (`4–8` uppercase alphanumeric characters, `G-482910`, `482-910`, or `4829-1038` grouped digits) render a one-click copy pill directly on the row. Copying an unread code automatically marks the thread as read (`mark_read`) **without opening the thread detail pane or clearing existing multi-select checkboxes**, and isolates mobile touch events (`40px` hit target) from row swipe gestures.
+  2. **Live Arrival Toast (`mail.otp`)**: When an unread `Inbox` email sent within the last **`15` minutes** arrives while the app is open, Bryfo shows a `10`-second toast with a **Copy code** button over a non-replayable `PublishLive` SSE frame (initial account syncs, historical backfills, and archive imports stay silent).
+  3. **Web Push Preview Prefix**: When lock-screen preview masking is off (`hide_preview = false`), new-mail Web Push notifications prepend `[Code: 482910]` to the preview body.
+- **Zero-Credit Local Engine & Anti-Phishing Suppression**:
+  - Extraction runs deterministically in Go at **zero AI credit cost** (combining structured `OTP-Token` headers, HTML `autocomplete="one-time-code"`, bilingual lexical proximity, and HTML visual emphasis while excluding URLs, amounts, dates, phone numbers, order IDs, promo codes, and hyphenated compound tokens), and never attaches raw codes to internal AI or `/mcp` tool payloads.
+  - **Phishing Protection**: Outer OTP pills are suppressed automatically in `Spam` and `Trash`, as well as on any message that fails `DMARC` or `SPF` without a passing `DKIM` signature.

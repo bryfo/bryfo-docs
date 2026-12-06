@@ -47,7 +47,8 @@ Allow users to connect Gmail / Google Workspace accounts without generating App 
 
 1. Open **[Google Cloud Console](https://console.cloud.google.com/)** -> **APIs & Services -> Library**, and enable the **Gmail API**.
 2. Go to **Google Auth Platform / OAuth consent screen**:
-   - Choose **Internal** (Google Workspace org only) or **External** (while in *Testing* status, add allowed Gmail addresses under **Test users**; submit verification before switching public `cloud` apps to *In production*).
+   - Choose **Internal** (Google Workspace org members only — no app review required and refresh tokens do not expire after 7 days);
+   - Or choose **External**: note that while an `External` app stays in **Testing** publishing status, you must add allowed Gmail addresses under **Test users** **and Google forcefully expires issued refresh tokens every 7 days** (putting mailboxes into `auth_required` weekly). Private self-hosted instances can click **Publish App** on the consent screen to lift the 7-day token cap; public `cloud` deployments must complete Google's sensitive-scope verification.
    - Add scopes: `openid`, `email`, `profile`, and `https://mail.google.com/`.
 3. Go to **Credentials -> Create Credentials -> OAuth client ID** (`Web application`):
    - **Authorized redirect URI**:
@@ -69,7 +70,8 @@ Allow users to connect Gmail / Google Workspace accounts without generating App 
    - `openid`, `email`, `profile`, `offline_access`
    - `https://outlook.office.com/IMAP.AccessAsUser.All`
    - `https://outlook.office.com/SMTP.Send`
-4. Paste the **Application (client) ID** and **Client Secret Value** into **`/admin/security -> Mail Account OAuth (XOAUTH2)`** and save.
+4. Paste the **Application (client) ID** and **Client Secret Value** into **`/admin/security -> Mail XOAUTH2 Credentials`** and save.
+   - **Notes**: (1) Microsoft Entra Web redirect URIs accept `https://` origins or `http://localhost` only (raw LAN IP HTTP origins are rejected by Entra); (2) if an M365 work mailbox receives mail fine but fails outbound sends with `535 5.7.139 SmtpClientAuthentication is disabled`, enable **Authenticated SMTP** for that user in the Microsoft 365 Admin Center.
 
 ### 2.4 S3-Compatible Object Storage Matrix (`/admin/infra`)
 
@@ -88,6 +90,22 @@ Open **`/admin/infra -> Object Storage`**, switch Backend from `local` to `s3`, 
 
 - **System SMTP**: Required before enabling 6-digit registration verification codes, password reset emails, or email security alerts. Supports port `587` (`starttls`) and port `465` (`tls`). Always click **Send Test Email** to verify delivery before toggling `require_email_verify` in Site Policy.
 - **Cloudflare Turnstile**: Create a Turnstile widget in Cloudflare Dashboard added to your `APP_PUBLIC_URL` hostname and paste the **Site Key** + **Secret Key** into `/admin/security` to protect `/register` and `/forgot-password`.
+
+### 2.6 Site AI Pool, Vector Embeddings & Local Ollama / vLLM (`/admin/ai`)
+
+Open **`/admin/ai`** to configure instance-wide AI providers, model slots, per-user daily rate caps, and (`BILLING_ENABLED=true`) token credit pricing:
+
+1. **Three Model Roles**:
+   - **Default Chat Model (`Chat / Summarize / Compose`)**: Powers the AI Assistant sidebar, thread summaries, compose assistance, twice-daily `AI Briefs`, and writing-style extraction (e.g., `gpt-4.1-mini`, `claude-sonnet-4`, `deepseek-chat`, `gemini-2.5-flash`).
+   - **Default Classification Model (`Classification`)**: Powers background 5-way inbox categorization (`primary`, `updates`, `newsletters`, `promotions`, `social`) and plain-English rule generation — use a fast, low-cost model such as `gpt-4.1-nano` or `gemini-2.5-flash-lite`.
+   - **Embedding Model (`Embedding`)**: Powers semantic recall and RRF fusion in `AI Search` (keyword and structured operator searches work even without an embedding model configured). Supports any OpenAI-compatible `/v1/embeddings` endpoint:
+     - Dimensions `<= 2000` (e.g., `bge-m3` at `1024`, `text-embedding-3-small` at `1536`) automatically build standard `pgvector` `vector` HNSW indexes;
+     - Dimensions `2001–4000` (e.g., `text-embedding-3-large` at `3072`, `gemini-embedding-001` at `3072`) automatically build `halfvec` HNSW indexes.
+2. **Switching Embedding Models & Online Reindexing**:
+   - After changing the embedding model or vector dimensions, trigger a background reindex in `/admin/ai`. Workers re-embed messages in batches (`ai.reindex_progress` streams live over SSE), promote the new HNSW index upon completion, and let you delete retired embedding indexes cleanly.
+3. **Connecting Self-Hosted Local Ollama or vLLM**:
+   - `DEPLOYMENT_MODE=self_hosted` defaults to `AI_ALLOW_PRIVATE_ENDPOINTS=true` for admin-configured Site AI endpoints (whereas user-configured personal BYOK endpoints unconditionally enforce public-only `strictPublicOnlyDialer` against SSRF).
+   - **Docker Networking**: Inside the `app` container, `127.0.0.1` points to the container itself. Bind Ollama on your host with `OLLAMA_HOST=0.0.0.0:11434` (or the Docker bridge IP), set Base URL in `/admin/ai` to your host's reachable LAN/bridge URL (e.g., `http://192.0.2.10:11434/v1`), and enter any non-empty placeholder string (such as `ollama`) as the API Key.
 
 ---
 

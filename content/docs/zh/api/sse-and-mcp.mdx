@@ -13,12 +13,13 @@ Bryfo 提供两条标准 Server-Sent Events（SSE）实时流通道，并在 `/m
 - **心跳保活与动态复核**：服务端每 **`25` 秒** 发送一次 `: ping` 注释帧，同时实时复核用户启用状态与 IP 黑名单（一旦账号被禁用或命中封禁，立即主动断开流）。
 - **断线无损续传（`Last-Event-ID`）**：每个事件都会写入 Valkey 环形回溯队列（`sse:backlog:<uid>`，保留最近 **`50` 条事件**、TTL **`5` 分钟**）。网络闪断重连时浏览器自动附带 `Last-Event-ID`，后端精准补发漏收事件。
 
-### 全部 11 种工作台 SSE 事件类型
+### 全部 12 种工作台 SSE 事件类型
 
 | 事件名（`event:`） | 触发时机与典型负载字段 |
 | :--- | :--- |
 | `connected` | 握手建连成功确认（`{"status": "ok"}`） |
 | `mail.new` | 同步或投递收到新邮件（`account_id`、`thread_id`、`message_id`、`subject`、`from`） |
+| `mail.otp` | 近 15 分钟内新到达的未读收件箱验证码邮件实时提醒（`{"id": "", "payload": {"thread_id": "...", "otp_code": "482910"}}`，通过 `PublishLive` 仅推在线客户端，不写入重连回溯队列） |
 | `thread.updated` | 已读/星标/归档/移动文件夹/标签/Snooze/删除状态变更（`thread_id`、`action`） |
 | `account.sync_status` | 邮箱同步进度或 IMAP/本地存储写入异常状态更新（`account_id`、`sync_status`、`last_error`） |
 | `ai.classified` | 单封或单会话后台 AI 分类完成（`thread_id`、`category`） |

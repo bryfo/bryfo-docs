@@ -91,8 +91,18 @@ http_headers = { Authorization = "Bearer bry_replace_with_your_token" }
   - `Glass` *(Translucent layered surfaces)*
   - `Mouve` *(Warm editorial palette)*
   - `Brutalism` *(Bold geometric borders and stark contrast)*
-- **Installable PWA**: Click **Install App** in desktop Chrome/Edge/Safari or **Add to Home Screen** on iOS/Android for standalone windowing and automatic build-skew update prompts.
-- **VAPID Web Push & Quiet Hours (`Settings -> Notifications`)**: Subscribe per browser device, filter notifications to primary/VIP mail only, and set timezone-aware daily **Quiet Hours** so late-night emails stay silent.
+- **Installable Desktop & Mobile PWA**:
+  - **Desktop (Chrome / Edge / Safari)**: Click the address-bar **Install App** button for standalone windowing and automatic build-skew update prompts.
+  - **iOS / iPadOS Requirement**: Apple restricts Web Push to Home Screen web apps — open Bryfo in Safari, tap **Share -> Add to Home Screen**, launch Bryfo from the Home Screen icon, and then enable notifications.
+- **VAPID Web Push, Lock-Screen Privacy & Quiet Hours (`Settings -> Security / Notifications`)**:
+  - **Per-Device Subscription & Primary-Only Filtering**: Toggle push independently per device and optionally enable **Primary Inbox Only** (defers push until background classification confirms the message is `primary`, filtering out newsletters and automated updates).
+  - **Hide Preview on Lock Screen (`hide_preview`)**: Replaces email subjects, snippets, and `[Code: ...]` OTP prefixes with a generic notification message so sensitive details never appear on a locked phone screen.
+  - **Timezone-Aware Quiet Hours**: Mute push delivery automatically during your local sleep hours (e.g., `23:00–08:00`).
+- **Troubleshooting Browser Push Subscription Errors**:
+  - If notification permission is granted but push channel registration fails, check the browser's upstream push service (Google FCM / Mozilla Autopush):
+    1. **Brave Browser**: Blocks FCM by default — enable **"Use Google services for push messaging"** in `brave://settings/privacy` and relaunch Brave;
+    2. **Ungoogled Chromium**: Lacks built-in FCM support — use Firefox, Edge, or official Chrome instead;
+    3. **Network & Private Windows**: Ensure outbound access to `fcm.googleapis.com` / `mtalk.google.com` (Chromium) or `updates.push.services.mozilla.com` (Firefox) is reachable and that you are not in an Incognito/Private window.
 
 ---
 
