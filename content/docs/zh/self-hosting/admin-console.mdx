@@ -1,36 +1,108 @@
 ---
-title: /admin 管理控制面与热配置
-description: 无需重启容器，在线配置 OIDC、邮箱 XOAUTH2、S3/R2 对象存储、AI 模型池与 5 大蓝队紧急熔断开关。
+title: /admin 管理控制台与第三方集成
+description: 详解 X-Bryfo-Step-Up 提权安全、OIDC 单点登录、Google 与 Microsoft 邮箱 XOAUTH2、S3/R2 存储热切换、站点 AI 路由及 9 大后台工作台。
 ---
 
-运行期策略统一加密存储在 PostgreSQL（`system_settings` 及业务表）中，并通过 Valkey Pub/Sub 实时广播到所有 `api` 与 `worker` 节点。
+Bryfo 内置全屏 `/admin/*` 管理控制台，支持**不改 `.env`、不重启容器**在线配置 OIDC 单点登录、Google/Microsoft 邮箱一键 XOAUTH2、Cloudflare Turnstile、S3/R2 对象存储、系统发信 SMTP、AI 模型路由、Stalwart 自建邮局与应急熔断开关。所有敏感凭据经 `KeyRing`（AES-256-GCM）加密存入 PostgreSQL，并通过 Valkey Pub/Sub 毫秒级同步至全部 `api` 与 `worker` 节点。
 
-## 二次提权校验（`X-Bryfo-Step-Up`）
+> `/admin/*` 视图、`admin.json` 语言包与 `recharts` 图表库采用 `React.lazy` 物理分包隔离，普通邮箱用户永远不会下载任何管理端代码资源。
 
-`/admin/*` 敏感写操作要求携带 **10 分钟有效、绑定当前会话的 `X-Bryfo-Step-Up` 令牌**（`POST /api/v1/auth/step-up`）：
-- 已开启 `totp_enabled = true` 的管理员强制校验动态 **6 位 TOTP 验证码**（或一次性恢复码）；否则校验本地密码或 5 分钟内的新鲜 OIDC 登录。
-- 15 分钟内连续失败 5 次将按 `(user, IP)` 锁定提权 15 分钟。
-- **更换端点防套取保护（`API_KEY_REQUIRED_ON_ORIGIN_CHANGE`）**：已存密钥绝不明文回显；修改上游 Base URL / Origin 时必须重新输入密钥。
+---
 
-## 9 大 `/admin/*` 工作台速查
+## 1. 二次提权验证（`X-Bryfo-Step-Up`）与凭据换源防窃取保护
 
-| 路由 | 核心能力 |
-| :--- | :--- |
-| `/admin` | 14 天趋势看板、用户与邮箱总量、子系统健康概览 |
-| `/admin/users` | 用户检索、角色升降级、套餐/积分调整与 **5 路原子封禁**（同步吊销会话、断开 SSE、冻结 IDLE、驳回 MCP 审批并吊销 `/mcp` Token） |
-| `/admin/ai` | `@earendil-works/pi-ai` 模型目录、自定义网关、向量模型（`2001–4000` 维自动建 `halfvec` HNSW 索引）与计费单价 |
-| `/admin/privacy` | 全站强制出站 PII 脱敏基线（格式保留混淆 `obfuscate` 或占位符 `placeholder`） |
-| `/admin/infra` | SHA-256 去重统计、`Local` ↔ `S3 / R2 / Garage / OSS` 在线热切换、手动触发 GC 与运行态参数调优 |
-| `/admin/mailserver` | Stalwart v1.2.1 JMAP 连接探测、域名 DNS（所有权/MX/SPF/DKIM/DMARC）核验与托管邮箱管理 |
-| `/admin/security` | 注册策略、系统事务 SMTP、OIDC 单点登录、Google/Microsoft 邮箱 OAuth、Turnstile、封禁黑名单、**5 大紧急熔断开关**与防篡改审计日志 |
-| `/admin/plans` | *（云模式 / `BILLING_ENABLED=true`）* 中美双币种套餐配置与批量兑换码导出 |
-| `/admin/orders` | *（云模式 / `BILLING_ENABLED=true`）* Stripe / 支付宝 / 微信支付 V3 / 易支付网关、人工补单与快照回滚退款 |
+浏览 `/admin/*` 仪表盘仅需常规管理员会话，而**执行任何高危写操作**均需通过 `POST /api/v1/auth/step-up` 完成二次身份核验：
 
-## 5 大蓝队紧急熔断开关
+- **10 分钟会话绑定令牌**：签发与当前 `(userID, sessionIDHash)` 强绑定的 `X-Bryfo-Step-Up` 请求头，有效期 `10` 分钟。
+- **验证因子判定**：
+  - 已开启 `totp_enabled = true` 的账号：强制校验实时 **6 位 TOTP 动态码**（Valkey `totp:used` 记录 120 秒防同窗口重放）或一次性恢复码。
+  - 未开启 2FA 的账号：校验本地 Argon2id 登录密码，或要求当前会话必须是 **`5` 分钟内刚完成的 OIDC 重新登录**（超过 5 分钟返回 `403 STEP_UP_REAUTH_REQUIRED`）。
+- **防爆破锁定**：同一 `(user, IP)` 在 `15` 分钟内连续 `5` 次 Step-Up 验证失败，自动锁定提权 `15` 分钟。
+- **上游地址变更强制重填密钥（`API_KEY_REQUIRED_ON_ORIGIN_CHANGE`）**：后台读取接口永远只返回脱敏状态，不回显明文密钥。在同一上游域名下调整普通参数可保留原密钥；一旦**修改上游服务 Origin 地址**（如 `issuer_url`、`s3_endpoint`、`smtp_host`、`ai_base_url`、`jmap_base_url`），必须重新输入密钥，防止攻击者篡改地址将库内密钥诱骗发送至恶意主机。
 
-可在 `/admin/security` 秒级生效（同时覆盖 HTTP、`/mcp` 与后台 Worker）：
-1. `emergency_read_only` —— 全站进入紧急只读模式，阻断用户写操作。
-2. `outbound_smtp_paused` —— 暂停全站用户外发 SMTP 与定时发送。
-3. `mcp_disabled` —— 全局关闭 `/mcp` 外部代理接入。
-4. `ai_disabled` —— 暂停站点 AI 对话、分类、简报与预拟草稿。
-5. `invite_and_oidc_register_paused` —— 冻结邀请码与 OIDC 自动注册。
+---
+
+## 2. 核心外部服务分步对接指南
+
+### 2.1 配置 OIDC 单点登录（`/admin/security` —— Pocket ID / Authentik / Keycloak / 飞书等）
+
+1. 在你的身份提供商（IdP）后台新建 **Confidential OAuth2 / OIDC Web 应用**：
+   - **回调地址（Redirect URI）**：
+     ```text
+     https://mail.example.com/api/v1/auth/oidc/callback
+     ```
+     *（请将 `https://mail.example.com` 替换为你的实际 `APP_PUBLIC_URL`。）*
+   - **授权模式**：`Authorization Code`
+   - **权限范围（Scopes）**：`openid`、`profile`、`email`
+2. 确认 IdP 返回的 ID Token 或 UserInfo 中包含 `"email_verified": true`（未验证邮箱会被拒绝登录）。
+3. 进入 **`/admin/security -> OIDC 单点登录`**，填写显示名称（如 `Pocket ID`、`Authentik`）、**Issuer URL**（不含 `/.well-known/openid-configuration` 后缀的根地址）、`Client ID` 与 `Client Secret`，点击 **测试发现端点（Test Discovery）** 通过后开启并保存。
+4. **账号自动注册、绑定与 2FA 联动规则**：
+   - **自动注册（`OIDC_AUTO_REGISTER`）**：开启后首次通过 OIDC 登录的已验证邮箱会自动创建 `member` 账号；关闭时仅允许已有账号登录。
+   - **防未授权撞号接管**：若系统中已存在同邮箱的本地密码账号且尚未绑定 OIDC，未登录状态下直接点 OIDC 会拦截并跳转 `?error=oidc_link_requires_login`，须先用本地密码登录一次完成安全绑定。
+   - **OIDC + TOTP 双重校验**：目标账号若开启了 `totp_enabled = true`，OIDC 回调不会直接放行会话，而是签发 5 分钟单次有效的 `oidc_totp` 挑战要求补验 2FA。
+
+### 2.2 配置 Gmail 一键 XOAUTH2 接入（`/admin/security`）
+
+配置后，用户在绑定 Gmail / Google Workspace 邮箱时可直接一键网页授权，无需手动开启两步验证再生成 16 位应用专用密码：
+
+1. 打开 **[Google Cloud Console](https://console.cloud.google.com/)** -> **APIs & Services -> Library**，搜索并启用 **Gmail API**。
+2. 进入 **Google Auth Platform / OAuth 同意屏幕**：
+   - 企业内部使用选 **Internal**；外部账号选 **External**（处于 *Testing* 测试阶段时，需在 **Test users** 中添加允许绑定的 Gmail 地址；面向公众正式运营前需提交 Google 审核）。
+   - 添加权限范围：`openid`、`email`、`profile` 与 `https://mail.google.com/`。
+3. 进入 **凭据（Credentials）-> 创建凭据 -> OAuth 客户端 ID**（应用类型选 **`Web 应用`**）：
+   - **已获授权的重定向 URI**：
+     ```text
+     https://mail.example.com/api/v1/accounts/oauth/google/callback
+     ```
+4. 将生成的 **Client ID** 与 **Client Secret** 填入 **`/admin/security -> 邮箱 OAuth 集成（XOAUTH2）`** 保存即可。
+
+### 2.3 配置 Microsoft Outlook / Microsoft 365 一键 XOAUTH2 接入（`/admin/security`）
+
+由于微软已对个人及企业 Outlook 全面收紧基础密码登录（强制现代认证），强烈建议配置 Microsoft XOAUTH2：
+
+1. 打开 **[Microsoft Entra 管理中心](https://entra.microsoft.com/)** -> **标识 -> 应用程序 -> 应用注册 -> 新注册**：
+   - **受支持的账户类型**：选择 **任何组织目录中的账户（任何 Microsoft Entra ID 租户 - 多租户）和个人 Microsoft 账户**（Bryfo 使用 `/common` 端点同时兼容 `@outlook.com`/`@hotmail.com` 个人邮箱与企业 M365）。
+   - **重定向 URI**（平台选 **`Web`**）：
+     ```text
+     https://mail.example.com/api/v1/accounts/oauth/microsoft/callback
+     ```
+2. 在 **证书和密码 -> 新客户端密码** 中创建密钥，立即复制其 **值（Value）**（注意不是机密 ID）。
+3. 在 **API 权限 -> 添加权限** 中确认添加以下委托的权限（Delegated）：
+   - `openid`、`email`、`profile`、`offline_access`
+   - `https://outlook.office.com/IMAP.AccessAsUser.All`
+   - `https://outlook.office.com/SMTP.Send`
+4. 将 **应用程序（客户端）ID** 与 **客户端密码值** 填入 **`/admin/security -> 邮箱 OAuth 集成（XOAUTH2）`** 并保存。
+
+### 2.4 S3 兼容对象存储对接参数表（`/admin/infra`）
+
+进入 **`/admin/infra -> 对象存储`**，将后端从 `local` 切换为 `s3`，按下方参数填写后点击 **测试存储桶连通性（`HeadBucket`）**，通过后保存即刻热切换（`DynamicStore`）：
+
+| 服务商 | Endpoint（`s3_endpoint`） | Region（`s3_region`） | `force_path_style` | 配置要点 |
+| :--- | :--- | :--- | :---: | :--- |
+| **Cloudflare R2** | `https://<账户ID>.r2.cloudflarestorage.com` | `auto` | `false` | 免公网下行流量费，非常适合 `cloud` 模式与异地备份 |
+| **AWS S3** | 留空 *（或 `https://s3.<region>.amazonaws.com`）* | 如 `ap-northeast-1` | `false` | 授予目标桶 `GetObject`、`PutObject`、`DeleteObject`、`ListBucket` 权限 |
+| **阿里云 OSS** | `https://oss-cn-hangzhou.aliyuncs.com` | `oss-cn-hangzhou` | `false` | 填地域 S3 兼容外网/内网 HTTPS 域名（勿带 Bucket 前缀） |
+| **Garage / SeaweedFS** | `https://s3.internal.example.com` | `garage` / `us-east-1` | **`true`** | 自建兼容网关通常需开启路径风格寻址 |
+
+- **预签名直链下载（`s3_presign_download`）**：开启后，仅当用户显式点击外部下载（`?download=1` 且不含 `preview=1`）时才会返回 `302` S3 预签名跳转；邮件内联图片与附件在线预览始终走同源流式传输并附加 `SandboxMediaCSP`，绝不破坏 CSP 与跨域安全隔离。
+
+### 2.5 系统事务邮件 SMTP 与 Cloudflare Turnstile（`/admin/security`）
+
+- **系统发信 SMTP**：开启开放注册 6 位邮箱验证码、找回密码验证码及邮件安全告警前，必须先配置系统 SMTP（支持 `587` `starttls` 或 `465` `tls`）并点击 **发送测试邮件** 验证送达，防止开启强制邮箱验证后锁死新用户。
+- **Cloudflare Turnstile**：在 Cloudflare 控制台为你的 `APP_PUBLIC_URL` 域名创建 Turnstile 小组件，将 **Site Key** 与 **Secret Key** 填入 `/admin/security`，即可在注册与密码重置页启用无感防刷保护。
+
+---
+
+## 3. 九大 `/admin/*` 管理工作台功能全览
+
+| 路由 | 工作台名称 | 核心管理能力 |
+| :--- | :--- | :--- |
+| `/admin` | **全局概览** | 用户总数、活跃绑定邮箱、邮件/会话规模、各子系统健康状态，以及近 14 天 AI 调用与 CNY/USD 双币种营收趋势图。 |
+| `/admin/users` | **用户与邀请码** | 搜索用户、查看存储占用/绑定邮箱/设备会话/MCP 令牌、生成注册邀请码、重置密码或紧急解绑 2FA，以及 **5 路原子封禁遏制**（禁用账号瞬间吊销全部 `bryfo_session`、踢下线实时 SSE 连接、冻结 IMAP `IDLE`、驳回待批 MCP 操作并吊销全部 `/mcp` 令牌）。 |
+| `/admin/ai` | **AI 路由与模型定价** | 配置对话、自动分类与向量 Embedding 服务商（维度 `<= 2000` 自动建 `vector` HNSW；`2001–4000` 自动建 `halfvec` HNSW），触发全量分类/向量重建，以及配置模型输入/输出百万 Token 积分费率（`BILLING_ENABLED=true`）。 |
+| `/admin/privacy` | **全局隐私脱敏基线** | 管理全站强制生效的 7 类出站 PII 检测器（`EMAIL`、`PHONE`、`ID_CARD`、`BANK_CARD`、`OTP`、`SECRET`、`IP`）、`obfuscate` 格式保留 vs `placeholder` 占位模式、自定义 RE2 规则导入导出与实时脱敏演练场。 |
+| `/admin/infra` | **存储、队列与基础设施** | SHA-256 去重节省率统计、`local`/`s3` 在线热切换、手动触发两阶段墓碑垃圾回收（`Trigger GC`）、热调整 `LOG_LEVEL`/`SENTRY_DSN`/`METRICS_TOKEN`/`IDLE_*`，以及 Asynq 死信队列重试与清理。 |
+| `/admin/mailserver` | **托管自建邮局** | 对接 Stalwart v1.2.1（`sidecar` 或外部实例），签发 `ed25519`/`rsa2048` DKIM 域名密钥、一键核验 5 项 DNS 记录、分配/冻结域名邮箱，并监控持久化 JMAP 任务队列。 |
+| `/admin/security` | **安全策略与应急熔断** | 24h 安全态势监控、注册策略与 `billing_enabled` 开关、全站维护横幅、OIDC/XOAUTH2/SMTP/Turnstile、IP 与邮箱域名黑名单、告警 Webhook、防删改 `security_audit_logs` 检索与带 SHA-256 签名的 NDJSON 导出，以及 **5 大蓝队应急熔断开关**：<br/>1. `emergency_read_only`（全站紧急只读）<br/>2. `outbound_smtp_paused`（暂停全部外发邮件）<br/>3. `mcp_disabled`（熔断 `/mcp` 调用，同时保留令牌吊销与待批驳回接口）<br/>4. `ai_disabled`（暂停站点 AI 对话、简报与预拟草稿）<br/>5. `invite_and_oidc_register_paused`（冻结邀请码与 OIDC 自动建号） |
+| `/admin/plans` | **订阅套餐与兑换码** | *（`BILLING_ENABLED=true` 时显示）* 管理 `free`/`pro`/`ultra` 或自定义套餐的人民币（分）与美元（美分）双币种定价、配额、功能开关，以及批量生成 SHA-256 兑换码（`BRYFO-XXXX-XXXX-XXXX`）并导出 CSV。 |
+| `/admin/orders` | **订单与支付网关** | *（`BILLING_ENABLED=true` 时显示）* 加密配置 Stripe（`USD`）、支付宝官方 RSA2（`CNY`）、微信支付 V3（`CNY`）与易支付（`CNY`），查询订单状态，执行人工补单或本地账本退款回滚。 |

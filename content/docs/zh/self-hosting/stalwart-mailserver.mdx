@@ -1,25 +1,133 @@
 ---
-title: 自建托管域名邮局（Stalwart v1.2.1）
-description: 通过可选的 Stalwart v1.2.1 JMAP Sidecar 编排自建域名邮箱与自动化 DNS 核验。
+title: Stalwart 自建域名邮局（v1.2.1）
+description: 部署网络隔离的 Stalwart v1.2.1 邮局 Sidecar、零冲突 ACME 证书续期与 PTR 反向解析配置、5 项 DNS 自动核验及域名邮箱签发。
 ---
 
-Bryfo 可通过 `/admin/mailserver` 基于标准 HTTP/JMAP（`urn:stalwart:jmap`）、IMAP 与 SMTP 协议编排自建域名邮局，同时保持 Bryfo 本体 100% MIT 开源边界清晰。
+Bryfo 内置完整的自建邮局控制面（`/admin/mailserver`），基于 **Stalwart Mail Server v1.2.1** 实现自定义域名接入、`ed25519` / `rsa2048` DKIM 密钥签发、DNS 五项记录自动核验以及 `@your-domain.example` 邮箱生命周期管理。
 
-## 1. 一键初始化 Sidecar
+<Callout title="开源协议边界与容器网络隔离" type="info">
+- **协议边界**：Bryfo 本体保持 100% **MIT** 协议开源，仅通过标准 HTTP/JMAP（`urn:stalwart:jmap`）、IMAP 与 SMTP 网络协议调用 Stalwart；可选的 `stalwartlabs/stalwart:v1.2.1-alpine` 容器镜像由上游按 AGPLv3 / SELv2 协议独立分发。
+- **网络隔离**：`deploy/docker-compose.mailserver.yml` 将 `stalwart` 仅接入独立的 `mailserver-internal` 桥接网络与 `app` 互通，与后端 `postgres` 及 `valkey` 物理隔离。
+</Callout>
+
+---
+
+## 1. 部署前主机条件：25 端口、PTR 反向解析与防火墙
+
+在云服务器上自建权威收发信邮局前，请先逐项核对：
+
+1. **出入站 `25/tcp` 端口畅通**：部分云厂商默认封禁出站 `25` 端口。请先在云厂商控制台申请解封出站 `25/tcp`（若只收信或走外部中继发信，也可在 Stalwart 内配置上游 Relay）。
+2. **配置双向一致的反向 DNS（`PTR`）**：假设你的邮局主机名为 `mx.example.com`，除了在域名 DNS 中添加 `mx.example.com` 的 `A` / `AAAA` 记录外，还必须在**云服务器厂商的弹性公网 IP 面板**将 IPv4（及 IPv6）的反向解析 `PTR` 设为 `mx.example.com`。缺少匹配 PTR 的直发邮件会被 Gmail、Outlook、163 等大厂直接拒收或判入垃圾箱。
+3. **防火墙端口放行规则**：
+   - 必须对公网放行入站 **`25/tcp`**（`0.0.0.0:25`，用于接收外部邮局投递，已禁用 25 端口明文认证）。
+   - 默认配置下，`465/tcp`（SMTPS）与 `993/tcp`（IMAPS）仅绑定宿主机回环 `127.0.0.1`（`BRYFO_MAIL_CLIENT_BIND_IP=127.0.0.1`），Bryfo 容器走内部桥接网络即可直接收发，无需向公网开放。
+   - 仅当处于 `DEPLOYMENT_MODE=self_hosted` **且**你希望使用 Apple Mail / Thunderbird 等第三方客户端通过独立专用密码直连时，才需在 `deploy/.env` 中设置 `BRYFO_MAIL_CLIENT_BIND_IP=0.0.0.0` 并放行防火墙 `465/tcp` 与 `993/tcp`。（`587` 端口默认注释，除非你在 Stalwart 内显式添加了 STARTTLS 监听器。）
+
+---
+
+## 2. 首次无头初始化与持久化存储卷
+
+Stalwart v1.2.1 Alpine 以 `UID/GID 2000` 运行，状态持久化在两个命名卷中：`stalwart-etc`（`/etc/stalwart`）与 `stalwart-data`（`/var/lib/stalwart`），运行 `scripts/backup.sh` 时会自动一并备份。
+
+进入 `deploy/` 目录执行初始化脚本：
 
 ```bash
 cd deploy
 ./stalwart-bootstrap.sh mx.example.com
-docker compose -f docker-compose.yml -f docker-compose.mailserver.yml up -d
+
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.mailserver.yml \
+  up -d
 ```
 
-- **网络隔离**：`stalwart` 仅接入 `mailserver-internal` 网络（仅与 `app` 互通），与内部 `postgres` 和 `valkey` 物理隔离。
-- **持久化卷**：备份时请同时纳入 `stalwart-etc`（`/etc/stalwart`）与 `stalwart-data`（`/var/lib/stalwart`，`UID/GID 2000`）。
-- **零 `:80` / `:443` 端口冲突**：默认开放 `0.0.0.0:25`（入站 MX）及回环 `127.0.0.1:465` / `127.0.0.1:993`，并通过 `127.0.0.1:18095` 供 Nginx/Caddy 反代 ACME `/.well-known/acme-challenge/` 续签证书。
+请妥善保存 `stalwart-bootstrap.sh` 终端输出的一次性 **管理员账号** 与 **管理员密码**（也可登录 Stalwart 签发受限的 Bearer API Key）。
 
-## 2. 域名 DNS 核验与邮箱分配策略
+---
 
-1. 在 `/admin/mailserver` 填入连接信息并点击测试（无副作用探测 JMAP、IMAP 与 SMTP）。
-2. 添加域名（支持 `ed25519` 或 `rsa2048` DKIM），按页面生成的期望值配置 `_bryfo-verify` TXT、`MX`、`SPF`、`DKIM` 与 `DMARC` 记录，点击 **核验 DNS**（直连 `25` 端口发信前请同步在云厂商后台配好 IPv4/IPv6 反向解析 **PTR**）。
-3. 分配策略支持仅管理员指派（`admin_only`）或验证通过后开放用户自助申领（`self_claim`，可限制最低套餐、单用户上限 `1–50`、配额与保留前缀）。
-4. `self_hosted` 模式下可按需开启外部客户端专用密码（`AppPassword`）；`cloud` 模式强制关闭外部直连以防绕过发信限流与熔断策略。
+## 3. 零端口冲突 TLS 证书自动续期（与现有 Nginx / Caddy 共存）
+
+由于宿主机的 `:80` 与 `:443` 已被 Nginx 或 Caddy 占用，编排文件将 Stalwart 的 HTTP 管理与 ACME 验证端口映射在宿主机回环 **`127.0.0.1:18095`**（`BRYFO_STALWART_HTTP_PORT`）。
+
+只需在现有反向代理中将 `mx.example.com` 的 `/.well-known/acme-challenge/` 转发至 `127.0.0.1:18095`，Stalwart 即可自动申请并续期用于 IMAPS/SMTPS/STARTTLS 的 Let's Encrypt 证书：
+
+### Nginx 转发片段（`80` 端口）
+
+```nginx
+server {
+    listen 80;
+    listen [::]:80;
+    server_name mx.example.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        proxy_pass http://127.0.0.1:18095;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location / {
+        return 404;
+    }
+}
+```
+
+### Caddy 转发片段（`Caddyfile`）
+
+```text title="Caddyfile"
+http://mx.example.com {
+    handle /.well-known/acme-challenge/* {
+        reverse_proxy 127.0.0.1:18095
+    }
+    respond 404
+}
+```
+
+*（如不便转发 80 端口，也可在 Stalwart 中改用 DNS-01 方式申请证书。）*
+
+---
+
+## 4. 在 `/admin/mailserver` 中绑定 Stalwart 实例
+
+进入 **`/admin/mailserver -> 服务连接配置`**（需完成 `X-Bryfo-Step-Up` 二次验证），按以下推荐值填写 Sidecar 参数：
+
+| 配置项 | Sidecar 推荐值 | 说明 |
+| :--- | :--- | :--- |
+| **启用托管邮局** | 开启 | 激活 `/admin/mailserver` 与用户端认领入口 |
+| **部署形态（Provider Kind）** | `sidecar` | 使用 `MAILSERVER_SIDECAR_HOSTS` 白名单内的容器名 `stalwart` |
+| **邮局公网主机名** | `mx.example.com` | 用于生成域名 `MX` 与 `SPF` 指引记录 |
+| **公网 IPv4 / IPv6** | `203.0.113.10` *（选填）* | 填写后会自动写入推荐的 `SPF` 记录中 |
+| **JMAP 管理地址** | `http://stalwart:8080` | 内部隔离网桥通信，无需公网暴露 |
+| **JMAP 认证方式** | `basic` *（或 `bearer`）* | 填入 `stalwart-bootstrap.sh` 生成的管理员用户名与密码 |
+| **内部 IMAP 端点** | Host `stalwart`，Port `993`，Security `tls`，TLS Server Name `mx.example.com` | 供 Bryfo 同步与 `IDLE` Worker 内部拉信 |
+| **内部 SMTP 端点** | Host `stalwart`，Port `465`，Security `tls`，TLS Server Name `mx.example.com` | 供 Bryfo 发信队列内部投递 |
+| **外部客户端端点** | 留空 *（`self_hosted` 需要第三方客户端直连时填 `mx.example.com:993` / `:465`）* | `cloud` 模式下强制锁定禁用 |
+
+先点击 **测试连接**（`POST /api/v1/admin/mailserver/test`），确认 JMAP、IMAP、SMTP 三项探测全部显示 `pass` 后再点击保存。
+
+---
+
+## 5. 添加自定义域名与 5 项 DNS 记录自动核验
+
+1. 在 **`/admin/mailserver -> 域名管理`** 点击添加域名（如 `example.com`），选择 DKIM 算法（默认推荐更短更快的 `ed25519`；若你的 DNS 服务商不支持长/特殊 TXT 格式可选 `rsa2048`）。
+2. 系统会在后台向 Stalwart 创建域名与 DKIM 密钥（`202 Accepted`），并展示需要添加到 DNS 解析面板的 **5 条记录**：
+
+| 记录用途 | 主机记录 / 名称 | 类型 | 期望值示例 | 核验标准 |
+| :--- | :--- | :---: | :--- | :--- |
+| `ownership` | `_bryfo-verify.example.com` | `TXT` | `bryfo-domain-verify=<随机令牌>` | 验证你对该域名的管理所有权 |
+| `mx` | `example.com` | `MX` | `10 mx.example.com.` | 将外域发往 `@example.com` 的邮件路由至你的邮局 |
+| `spf` | `example.com` | `TXT` | `v=spf1 mx -all` *（或 `~all`）* | 根域名下只能存在**唯一一条**合法的 `v=spf1` 记录 |
+| `dkim` | `<selector>._domainkey.example.com` | `TXT` | `v=DKIM1; k=ed25519; p=...` | 外发邮件数字签名公钥（自动拼接 255 字节分段 TXT） |
+| `dmarc` | `_dmarc.example.com` | `TXT` | `v=DMARC1; p=quarantine; adkim=s; aspf=s` | 只能存在**唯一一条**合法的 `v=DMARC1` 策略记录 |
+
+3. DNS 解析生效后，点击 **核验 DNS（Verify DNS）**，五项全部变为 `pass` 即完成域名激活。
+
+---
+
+## 6. 分配模式（`admin_only` / `self_claim`）与外部客户端专用密码
+
+- **管理员指派（`admin_only`）vs. 用户自助认领（`self_claim`）**：
+  - 新建域名默认为 `admin_only`（默认单邮箱配额 `1 GiB`，单用户上限 `1` 个），管理员可在 **`/admin/mailserver -> 邮箱管理`** 直接为指定用户分配任意前缀（含 `admin@`、`support@` 等系统保留前缀）。
+  - 域名通过 DNS 核验（`dns_verified = true`）后，可将其切换为 **`self_claim`**，符合套餐门槛的用户即可在工作台 **添加邮箱账号** 弹窗中自助注册 `alice@example.com`（系统内置 24 个高危前缀如 `admin`、`postmaster`、`security`、`billing`、`noreply` 及自定义保留词会自动拦截防抢注）。
+- **外部邮件客户端专用密码（仅限 `self_hosted`）**：
+  - `cloud` 模式全局禁止签发外部客户端直连密码，防止绕过发信限流与熔断策略。
+  - `self_hosted` 模式下，当全局开启外部端点且单个托管邮箱勾选允许外部客户端后，用户可在 **设置 -> 邮箱账号** 中通过 Step-Up 二次验证生成一次性 `AppPassword`，用于 Apple Mail 或 Thunderbird 连接。

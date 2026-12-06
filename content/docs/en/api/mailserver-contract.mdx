@@ -1,30 +1,180 @@
 ---
-title: Managed Mail Server Contract (Rev 2)
-description: Wire contract, durable 202 operations, localpart validation, and error codes for Stalwart v1.2.1 domain mailboxes.
+title: Managed Mail Server API Contract (Rev 2)
+description: Complete wire contract, TypeScript DTOs, async 202 polling rules, all 27 error codes, and localpart validation vectors for /api/v1/admin/mailserver and /api/v1/mailserver.
 ---
 
-All `/api/v1/admin/mailserver/*` and `/api/v1/mailserver/*` endpoints return `Cache-Control: no-store`, enforce `DisallowUnknownFields`, and redact upstream JMAP credentials and private keys.
+This specification defines the complete **Rev 2** HTTP wire contract for Bryfo's Stalwart v1.2.1 managed mailserver control plane (`/api/v1/admin/mailserver` and `/api/v1/mailserver`).
 
-## Endpoints Summary
+- **Security & Caching**: Inherits `bryfo_session`, CSRF checks, `X-Bryfo-Step-Up` elevation, and the `{ "code", "error", "details" }` JSON error envelope. Every response emits `Cache-Control: no-store`. Mutating endpoints enforce `DisallowUnknownFields`. Upstream secrets (`admin_secret`) are never echoed back.
 
-| Route | Method | Step-Up | Response |
-| :--- | :--- | :--- | :--- |
-| `/api/v1/admin/mailserver/config` | `GET` / `PUT` | `PUT`: Yes | `200 ConfigResponse` |
-| `/api/v1/admin/mailserver/test` | `POST` | Yes | `200 ConnectionTest` (`jmap`, `imap`, `smtp`) |
-| `/api/v1/admin/mailserver/domains` | `GET` / `POST` | `POST`: Yes | `200 Page<Domain>` / `202 OperationAccepted` |
-| `/api/v1/admin/mailserver/domains/{id}/verify-dns` | `POST` | Yes | `200 Domain` (`ownership`, `mx`, `spf`, `dkim`, `dmarc`) |
-| `/api/v1/admin/mailserver/mailboxes` | `GET` / `POST` | `POST`: Yes | `200 Page<AdminMailbox>` / `202 OperationAccepted` |
-| `/api/v1/mailserver/claimable-domains` | `GET` | No | `200 ClaimableDomainsResponse` |
-| `/api/v1/mailserver/claim` | `POST` | No | `202 OperationAccepted` (supports `Idempotency-Key`) |
-| `/api/v1/mailserver/mailboxes/{id}/reset-client-password` | `POST` | Yes | `200 ClientPasswordResponse` (`self_hosted` only) |
-| `/api/v1/mailserver/mailboxes/{id}` | `DELETE` | Yes | `202 OperationAccepted` |
+---
 
-## Localpart Validation Rules
+## 1. Endpoints
 
-Self-claimed localparts must match `1–64` lowercase ASCII characters with no consecutive dots (`..`):
+### Admin Endpoints (`/api/v1/admin/mailserver`, requires `role = 'admin'`)
+
+| Method & Path | Step-Up | Request | Success Response |
+| :--- | :---: | :--- | :--- |
+| `GET /config` | No | — | `200 ConfigResponse` |
+| `PUT /config` | **Yes** | `ConfigInput` | `200 ConfigResponse` |
+| `POST /test` | **Yes** | `{ config?: ConfigInput }` | `200 ConnectionTest` |
+| `GET /domains` | No | `limit?, offset?` | `200 Page<Domain>` |
+| `POST /domains` | **Yes** | `DomainCreate` (`Idempotency-Key` optional) | `202 OperationAccepted` |
+| `PATCH /domains/{id}` | **Yes** | `DomainPatch` | `200 Domain` |
+| `DELETE /domains/{id}` | **Yes** | — | `202 OperationAccepted` |
+| `POST /domains/{id}/verify-dns` | **Yes** | — | `200 Domain` |
+| `GET /mailboxes` | No | `limit?, offset?, domain_id?, user_id?, status?, q?` | `200 Page<AdminMailbox>` |
+| `POST /mailboxes` | **Yes** | `MailboxAssign` (`Idempotency-Key` optional) | `202 OperationAccepted` |
+| `PATCH /mailboxes/{id}` | **Yes** | `MailboxPatch` | `202 OperationAccepted` |
+| `DELETE /mailboxes/{id}` | **Yes** | — | `202 OperationAccepted` |
+| `GET /cleanup-tasks` | No | `limit?, offset?, status?, kind?` | `200 Page<Operation>` |
+| `GET /cleanup-tasks/{id}` | No | — | `200 Operation` |
+
+### User Endpoints (`/api/v1/mailserver`, scoped strictly to caller `user_id`)
+
+| Method & Path | Step-Up | Request | Success Response |
+| :--- | :---: | :--- | :--- |
+| `GET /claimable-domains` | No | — | `200 ClaimableDomainsResponse` |
+| `POST /claim` | No | `MailboxClaim` (`Idempotency-Key` optional) | `202 OperationAccepted` |
+| `POST /mailboxes/{id}/reset-client-password` | **Yes** | — | `200 ClientPasswordResponse` |
+| `DELETE /mailboxes/{id}` | **Yes** | — | `202 OperationAccepted` |
+| `GET /cleanup-tasks/{id}` | No | — | `200 Operation` |
+
+---
+
+## 2. TypeScript DTO Schemas
+
+```ts
+type UUID = string;
+type Timestamp = string; // UTC RFC 3339
+type Mode = "cloud" | "self_hosted";
+type AllocationMode = "admin_only" | "self_claim";
+type PlanID = string; // ^[a-z0-9][a-z0-9_-]{0,63}$
+type DomainStatus = "provisioning" | "active" | "deleting" | "failed";
+type DKIMAlgorithm = "ed25519" | "rsa2048";
+type MailboxStatus = "provisioning" | "active" | "suspended" | "deleting" | "failed";
+type SendDisabledReason = "admin_suspended" | "user_disabled" | "plan_downgrade";
+type OperationStatus = "pending" | "running" | "retrying" | "succeeded" | "failed" | "superseded";
+type OperationKind =
+  | "domain_create"
+  | "domain_delete"
+  | "account_provision"
+  | "account_update"
+  | "account_suspend"
+  | "account_restore"
+  | "account_destroy"
+  | "credential_revoke"
+  | "orphan_reconcile";
+
+interface Endpoint {
+  host: string;
+  port: number;
+  security: "tls" | "starttls";
+  tls_server_name?: string;
+}
+
+interface Config {
+  enabled: boolean;
+  provider_kind: "sidecar" | "external";
+  public_hostname: string;
+  public_ipv4?: string;
+  public_ipv6?: string;
+  jmap_base_url: string;
+  jmap_auth: "basic" | "bearer";
+  admin_username: string | null;
+  internal_imap: Endpoint;
+  internal_smtp: Endpoint;
+  external_client: { imap: Omit<Endpoint, "tls_server_name">; smtp: Omit<Endpoint, "tls_server_name"> } | null;
+}
+
+interface DNSRecord {
+  purpose: "ownership" | "mx" | "spf" | "dkim" | "dmarc";
+  name: string;
+  type: "TXT" | "MX";
+  expected: string;
+  found: string[];
+  status: "unchecked" | "pass" | "missing" | "mismatch" | "error";
+}
+
+interface ManagedMailbox {
+  id: UUID;
+  domain_id: UUID;
+  mail_account_id: UUID | null;
+  localpart: string;
+  email: string;
+  quota_bytes: number;
+  status: MailboxStatus;
+  send_disabled_reasons: SendDisabledReason[];
+  external_client_allowed: boolean;
+  external_client_enabled: boolean;
+  created_by: "admin" | "self_claim";
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+interface OperationAccepted {
+  operation_id: UUID;
+  status_url: string;
+  domain_id: UUID | null;
+  mailbox_id: UUID | null;
+}
+```
+
+### `/api/v1/accounts` Compatibility Rules
+- `GET /api/v1/accounts` exposes `is_managed: boolean` and `managed_mailbox: ManagedMailbox | null`.
+- `PATCH /api/v1/accounts/{id}` on a managed account allows updating only `display_name`, `color_hex`, and user `paused`; mutating server/auth/email fields returns `409 MANAGED_ACCOUNT_FIELD_READ_ONLY`.
+- Calling `DELETE /api/v1/accounts/{id}` on a managed mailbox returns `409 MANAGED_MAILBOX_RELEASE_REQUIRED` (use `DELETE /api/v1/mailserver/mailboxes/{id}`).
+
+---
+
+## 3. Complete Error Catalog (27 Machine Codes)
+
+| HTTP | `code` | Trigger Condition |
+| :---: | :--- | :--- |
+| `400` | `VALIDATION_ERROR` | Invalid field, enum, UUID, or unknown JSON property |
+| `400` | `INVALID_LOCALPART` | `localpart` violates syntax regex |
+| `400` | `MANAGED_MAILBOX_RESERVED` | Self-claim `localpart` starts with a reserved prefix |
+| `400` | `MAILSERVER_CREDENTIAL_REQUIRED` | Missing `admin_secret` on setup or origin/auth change |
+| `400` | `MAILSERVER_ENDPOINT_BLOCKED` | Endpoint/DNS/TLS violates `netguard` policy |
+| `401` | `UNAUTHORIZED` | Missing or expired session |
+| `403` | `FORBIDDEN` | Non-admin accessing `/admin/mailserver/*` |
+| `403` | `STEP_UP_REQUIRED` | Missing valid `X-Bryfo-Step-Up` header |
+| `403` | `PLAN_REQUIRED` | User's plan below domain `min_plan_id` |
+| `403` | `GRACE_PERIOD_READ_ONLY` | Self-claim blocked during billing delinquency grace period |
+| `403` | `ACCOUNT_QUOTA_EXCEEDED` | User's total mailbox slot limit reached |
+| `403` | `EXTERNAL_CLIENT_NOT_ALLOWED` | Mode or mailbox policy forbids external `AppPassword` |
+| `403` | `MANAGED_MAILBOX_SEND_DISABLED` | Outbound send blocked (`send_disabled_reasons`) |
+| `404` | `NOT_FOUND` | Resource missing or owned by another user |
+| `409` | `MANAGED_MAILBOX_RELEASE_REQUIRED` | Standard `/accounts/{id}` `DELETE` called on managed mailbox |
+| `409` | `MANAGED_ACCOUNT_CONFLICT` | Manual/OAuth account collides with managed mailbox address |
+| `409` | `MANAGED_ACCOUNT_FIELD_READ_ONLY` | Attempted write to read-only managed account field |
+| `409` | `MANAGED_MAILBOX_STATE_CONFLICT` | Current mailbox state disallows requested transition |
+| `409` | `MANAGED_MAILBOX_LIMIT_REACHED` | Per-domain per-user cap (`1–50`) reached |
+| `409` | `ADDRESS_UNAVAILABLE` | Address already exists or collides with upstream Stalwart principal |
+| `409` | `DOMAIN_UNAVAILABLE` | Domain already exists, is inactive, or not `self_claim` |
+| `409` | `DOMAIN_NOT_VERIFIED` | DNS verification has not passed (blocks enabling `self_claim`) |
+| `409` | `DOMAIN_IN_USE` | Domain still has mailboxes, pending ops, or upstream references |
+| `409` | `MAILSERVER_PROVIDER_IN_USE` | Rebinding Stalwart instance while managed resources exist |
+| `409` | `IDEMPOTENCY_CONFLICT` | Same `Idempotency-Key` reused with a different payload |
+| `429` | `RATE_LIMITED` | Endpoint rate limit exceeded |
+| `502` / `503` / `500` | `MAILSERVER_UPSTREAM_ERROR` · `EMERGENCY_READ_ONLY` · `MAILSERVER_DISABLED` · `MAILSERVER_UNAVAILABLE` · `INTERNAL_ERROR` | Upstream JMAP failure, global circuit breaker, or subsystem disabled/unreachable |
+
+---
+
+## 4. Shared Localpart Regex, 24 Reserved Prefixes & Test Vectors
+
+Full-string ASCII match (`1–64` chars), no consecutive dots (`..`), and no trailing `\n`:
 
 ```regex
 ^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$
 ```
 
-Built-in reserved prefixes (`startsWith` match) blocked from `self_claim` (assignable by admins only): `abuse`, `postmaster`, `mailer-daemon`, `root`, `admin`, `webmaster`, `hostmaster`, `noc`, `security`, `noreply`, `no-reply`, `system`, `support`, `billing`, `sales`, `info`, `contact`, `legal`, `privacy`, `dmarc`, `tlsrpt`, `autoconfig`, `autodiscover`, `bryfo`, plus per-domain `custom_reserved_localparts`.
+**24 Built-In `self_claim` Reserved Prefixes (`startsWith`)**:
+`abuse`, `postmaster`, `mailer-daemon`, `root`, `admin`, `webmaster`, `hostmaster`, `noc`, `security`, `noreply`, `no-reply`, `system`, `support`, `billing`, `sales`, `info`, `contact`, `legal`, `privacy`, `dmarc`, `tlsrpt`, `autoconfig`, `autodiscover`, `bryfo` *(merged with per-domain `custom_reserved_localparts`)*.
+
+| Input | Self-Claim Outcome |
+| :--- | :--- |
+| `a`, `hi`, `a.b`, `a_b`, `a-b`, `x9`, `64 × a` | Valid |
+| `""`, `65 × a`, `a..b`, `.ab`, `ab.`, `-ab`, `ab_`, `a+b`, `A`, `" hi"`, `"hi\n"` | `400 INVALID_LOCALPART` |
+| `admin`, `admin-team`, `abuse2`, `noreply`, `no-reply` | `400 MANAGED_MAILBOX_RESERVED` |
+| `hi` *(already owned upstream in Stalwart)* | `409 ADDRESS_UNAVAILABLE` |

@@ -1,25 +1,133 @@
 ---
-title: Managed Mail Server (Stalwart v1.2.1)
-description: Host custom-domain mailboxes via the optional Stalwart v1.2.1 JMAP sidecar and automated DNS verification.
+title: Managed Domain Mail Server (Stalwart v1.2.1)
+description: Deploy the isolated Stalwart v1.2.1 sidecar, configure zero-conflict ACME TLS & PTR records, verify MX/SPF/DKIM/DMARC DNS, and issue managed @your-domain mailboxes.
 ---
 
-Bryfo can provision and manage custom-domain mailboxes through `/admin/mailserver` over standard HTTP/JMAP (`urn:stalwart:jmap`), IMAP, and SMTP while keeping Bryfo itself 100% MIT licensed.
+Bryfo includes a native control plane (`/admin/mailserver`) for provisioning custom domains, generating `ed25519` or `rsa2048` DKIM keys, verifying DNS records, and managing `@your-domain.example` mailboxes atop **Stalwart Mail Server v1.2.1**.
 
-## 1. Headless Sidecar Bootstrap
+<Callout title="License & Network Isolation Boundary" type="info">
+- **License**: Bryfo remains 100% **MIT** licensed and talks to Stalwart purely over standard HTTP/JMAP (`urn:stalwart:jmap`), IMAP, and SMTP protocols. The optional `stalwartlabs/stalwart:v1.2.1-alpine` container image is distributed separately under upstream AGPLv3 / SELv2 terms.
+- **Network Isolation**: `deploy/docker-compose.mailserver.yml` attaches `stalwart` exclusively to the private `mailserver-internal` bridge network shared with `app` — `postgres` and `valkey` stay on the default backend network unreachable from Stalwart.
+</Callout>
+
+---
+
+## 1. Host Prerequisites: Port 25, Reverse DNS (PTR) & Firewall
+
+Before running your own authoritative mail server on a VPS:
+
+1. **Unblocked Port `25/tcp` (Inbound & Outbound)**: Many consumer ISPs and default cloud accounts block outbound `25/tcp` to prevent spam. Confirm with your VPS provider that outbound `25/tcp` is open (or configure an upstream outbound SMTP relay inside Stalwart).
+2. **Matching IPv4 & IPv6 Reverse DNS (`PTR`)**: In your VPS provider's network panel, set the PTR record of your server's public IPv4 (and IPv6, if enabled) to match your mailserver hostname exactly (e.g. `mx.example.com`), and create matching `A` / `AAAA` records for `mx.example.com`. Gmail, Outlook, and NetEase reject or spam-folder outbound mail lacking matching forward-confirmed reverse DNS (`FCrDNS`).
+3. **Host Firewall Ports**:
+   - Always open inbound **`25/tcp`** (`0.0.0.0:25`, inbound public MX MTA; SMTP AUTH is disabled on port `25`).
+   - By default, `465/tcp` (SMTPS) and `993/tcp` (IMAPS) bind to loopback `127.0.0.1` (`BRYFO_MAIL_CLIENT_BIND_IP=127.0.0.1`), which is all Bryfo's internal container network needs.
+   - Only if you run `DEPLOYMENT_MODE=self_hosted` **and** want external desktop/mobile apps (Apple Mail, Thunderbird) to connect directly via `AppPassword`, set `BRYFO_MAIL_CLIENT_BIND_IP=0.0.0.0` in `deploy/.env` and open `465/tcp` and `993/tcp` in your firewall. *(Port `587` stays commented out unless you explicitly add a STARTTLS listener in Stalwart.)*
+
+---
+
+## 2. First-Time Headless Bootstrap & Persistent Volumes
+
+Stalwart v1.2.1 Alpine runs as `UID/GID 2000` and stores state across two named volumes (`stalwart-etc` at `/etc/stalwart` and `stalwart-data` at `/var/lib/stalwart`, both automatically included in `scripts/backup.sh`).
+
+Run the bootstrap helper from `deploy/`:
 
 ```bash
 cd deploy
 ./stalwart-bootstrap.sh mx.example.com
-docker compose -f docker-compose.yml -f docker-compose.mailserver.yml up -d
+
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.mailserver.yml \
+  up -d
 ```
 
-- **Network Isolation**: `stalwart` attaches only to `mailserver-internal` (shared with `app`), keeping `postgres` and `valkey` isolated on the backend network.
-- **Persistent Volumes**: Back up both `stalwart-etc` (`/etc/stalwart`) and `stalwart-data` (`/var/lib/stalwart`, `UID/GID 2000`).
-- **Zero `:80` / `:443` Conflict**: Exposes `0.0.0.0:25` (inbound MX) and loopback `127.0.0.1:465` / `127.0.0.1:993` (`BRYFO_MAIL_CLIENT_BIND_IP`) plus `127.0.0.1:18095` for ACME `/.well-known/acme-challenge/` proxying.
+Save the one-time **admin username** and **admin password** printed by `stalwart-bootstrap.sh` (or mint a dedicated restricted Bearer API key inside Stalwart).
 
-## 2. Domain DNS & Mailbox Policies
+---
 
-1. Connect Stalwart in `/admin/mailserver` (`POST /api/v1/admin/mailserver/test` verifies JMAP, IMAP, and SMTP non-destructively).
-2. Add your domain (`ed25519` or `rsa2048` DKIM), publish the generated `_bryfo-verify` TXT, `MX`, `SPF`, `DKIM`, and `DMARC` records, and run **Verify DNS** ( ensure VPS IPv4/IPv6 **PTR** records match `mx.example.com`).
-3. Keep `admin_only` allocation for private assignment, or switch verified domains to `self_claim` with per-user mailbox caps (`1–50`), storage quotas, minimum plan tiers, and custom reserved localparts.
-4. In `self_hosted` mode, optionally enable external IMAP/SMTP client access to issue per-mailbox one-time `AppPassword` credentials (`cloud` mode keeps external submission disabled so sending limits and circuit breakers cannot be bypassed).
+## 3. Zero-Conflict TLS Renewal (Port `:80`/`:443` Coexistence)
+
+Because Nginx or Caddy already occupies host ports `:80` and `:443` for Bryfo's web UI, `docker-compose.mailserver.yml` binds Stalwart's HTTP/ACME listener to **`127.0.0.1:18095`** (`BRYFO_STALWART_HTTP_PORT`).
+
+Forward HTTP-01 ACME challenges for `mx.example.com` to `127.0.0.1:18095` in your existing reverse proxy so Stalwart automatically obtains and renews Let's Encrypt TLS certificates for IMAPS/SMTPS/STARTTLS:
+
+### Nginx (`http://mx.example.com` Port 80 Block)
+
+```nginx
+server {
+    listen 80;
+    listen [::]:80;
+    server_name mx.example.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        proxy_pass http://127.0.0.1:18095;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location / {
+        return 404;
+    }
+}
+```
+
+### Caddy (`Caddyfile`)
+
+```text title="Caddyfile"
+http://mx.example.com {
+    handle /.well-known/acme-challenge/* {
+        reverse_proxy 127.0.0.1:18095
+    }
+    respond 404
+}
+```
+
+*(Alternatively, configure DNS-01 ACME inside Stalwart if you prefer wildcard or portless validation.)*
+
+---
+
+## 4. Binding Stalwart in `/admin/mailserver`
+
+Open **`/admin/mailserver -> Provider Configuration`** (requires `X-Bryfo-Step-Up`) and enter the sidecar parameters:
+
+| Field | Sidecar Value | Notes |
+| :--- | :--- | :--- |
+| **Enabled** | `ON` | Activates `/admin/mailserver` and `/api/v1/mailserver/*` |
+| **Provider Kind** | `sidecar` | Uses approved Docker hostname from `MAILSERVER_SIDECAR_HOSTS` (`stalwart`) |
+| **Public Hostname** | `mx.example.com` | Used to generate expected `MX` and `SPF` DNS instructions |
+| **Public IPv4 / IPv6** | `203.0.113.10` *(optional)* | Included in generated `SPF` record hints when set |
+| **JMAP Base URL** | `http://stalwart:8080` | Internal bridge network HTTP endpoint |
+| **JMAP Auth** | `basic` *(or `bearer`)* | Supply `admin_username` + `admin_secret` from `stalwart-bootstrap.sh` |
+| **Internal IMAP** | Host `stalwart`, Port `993`, Security `tls`, TLS Server Name `mx.example.com` | Used by Bryfo's sync & `IDLE` workers |
+| **Internal SMTP** | Host `stalwart`, Port `465`, Security `tls`, TLS Server Name `mx.example.com` | Used by Bryfo's outbound send queue |
+| **External Client** | `null` *(or `mx.example.com:993` / `:465` in `self_hosted`)* | Always disabled (`null`) in `cloud` mode |
+
+Click **Test Connection** (`POST /api/v1/admin/mailserver/test`) — Bryfo verifies JMAP authentication, IMAP TLS handshake, and SMTP TLS handshake non-destructively before you click **Save**.
+
+---
+
+## 5. Adding a Custom Domain & Verifying All 5 DNS Records
+
+1. In **`/admin/mailserver -> Domains`**, click **Add Domain**, enter `example.com`, and choose a DKIM key algorithm (`ed25519` default, or `rsa2048` if legacy DNS providers reject Ed25519 keys).
+2. Bryfo asynchronously provisions the domain and DKIM keypair in Stalwart (`202 Accepted`) and displays the exact **5 DNS records** required:
+
+| Purpose | Host / Name | Type | Example Expected Value | Verification Rule |
+| :--- | :--- | :---: | :--- | :--- |
+| `ownership` | `_bryfo-verify.example.com` | `TXT` | `bryfo-domain-verify=<token>` | Confirms administrative DNS control of the domain |
+| `mx` | `example.com` | `MX` | `10 mx.example.com.` | Routes inbound internet mail to your Stalwart host |
+| `spf` | `example.com` | `TXT` | `v=spf1 mx -all` *(or `~all`)* | Must have **exactly one** valid `v=spf1` record authorizing `mx.example.com` |
+| `dkim` | `<selector>._domainkey.example.com` | `TXT` | `v=DKIM1; k=ed25519; p=...` | Cryptographic outbound signature (255-byte TXT chunks reassembled automatically) |
+| `dmarc` | `_dmarc.example.com` | `TXT` | `v=DMARC1; p=quarantine; adkim=s; aspf=s` | Must have **exactly one** valid `v=DMARC1` policy record |
+
+3. Once published in your DNS provider, click **Verify DNS** (`POST /api/v1/admin/mailserver/domains/{id}/verify-dns`).
+
+---
+
+## 6. Domain Policies, Mailbox Lifecycle & External `AppPassword`
+
+- **`admin_only` vs. `self_claim`**:
+  - Newly added domains start in `admin_only` mode (`default_quota_bytes = 1 GiB`, `max_mailboxes_per_user = 1`). Administrators can assign any address (including reserved prefixes like `support@` or `admin@`) directly to a user in **`/admin/mailserver -> Mailboxes`**.
+  - Once `dns_verified = true`, you can switch a domain to **`self_claim`** so eligible users can claim their own `alice@example.com` address inside **Add Account** (24 built-in system prefixes such as `admin`, `postmaster`, `security`, `billing`, `noreply` plus your `custom_reserved_localparts` remain protected against self-claim).
+- **External Desktop/Mobile Client Passwords (`self_hosted` Only)**:
+  - In `cloud` mode, direct external IMAP/SMTP passwords are completely disabled so tenants cannot bypass Bryfo's rate limits or outbound circuit breakers.
+  - In `self_hosted` mode, if `external_client` endpoints are configured and `external_client_enabled = true` on a mailbox, the user can click **Reset External Password** in **Settings -> Accounts** (Step-Up protected) to generate a one-time `AppPassword` for Apple Mail or Thunderbird.

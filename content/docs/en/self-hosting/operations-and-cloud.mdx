@@ -1,40 +1,181 @@
 ---
-title: Operations, Backups, Key Rotation & Cloud Mode
-description: Upgrades, age-encrypted disaster recovery drills, zero-downtime KeyRing rotation, Prometheus/Grafana, and cloud billing.
+title: Day-2 Operations, Backups, Key Rotation & Cloud Mode
+description: Rolling upgrades, age-encrypted backups & quarterly DR drills, 6-step bryfo rotate-keys, Prometheus/Grafana alerts, emergency admin lockout recovery, and cloud billing webhooks.
 ---
 
-## Zero-Downtime Key Rotation (`bryfo rotate-keys`)
+This runbook covers ongoing Day-2 operations for both `DEPLOYMENT_MODE=self_hosted` and `DEPLOYMENT_MODE=cloud`.
 
-Bryfo encrypts third-party secrets (`mail_accounts`, `system_settings`, `users.totp_secret_enc`, `privacy_alias_configs`, `user_ai_configs`, and Valkey `privacy:sess:*`) with versioned AES-256-GCM keys:
+---
 
-1. Prepend key version `2` while retaining version `1` in `.env`:
-   `CREDENTIALS_ENCRYPTION_KEYS=2:<new-base64-32B>,1:<old-base64-32B>`
-2. Recreate `app` (`docker compose up -d app`) and verify in dry-run mode:
-   ```bash
-   docker compose exec app /usr/local/bin/bryfo rotate-keys --dry-run
-   docker compose exec app /usr/local/bin/bryfo rotate-keys
-   ```
+## 1. Rolling Upgrades & Rollbacks
 
-## Encrypted Backups & Disaster Recovery Drills
-
-`scripts/backup.sh` and `scripts/restore.sh` create versioned (`format_version: 2`) archives with `SHA256SUMS`, PostgreSQL custom dumps, local blob tarballs (or `rclone` S3 mirrors), and optional `age` encryption:
+### Standard GHCR Image Upgrade
 
 ```bash
-# Create snapshot
+# 1. Always take a verified backup snapshot before upgrading
 ./scripts/backup.sh
 
-# Non-destructive integrity & TOC preflight
-./scripts/restore.sh --dry-run ./backups/bryfo-backup-20261206T020000Z
+# 2. Pull the target release tag (pin explicit semver tags in production, e.g. v0.2.0)
+cd deploy
+docker compose pull app
 
-# Full restore + flush stale Valkey locks/sessions
-./scripts/restore.sh --flush-valkey ./backups/bryfo-backup-20261206T020000Z
+# 3. Recreate app (runs advisory-locked SQL migrations 0001..0019 with SHA-256 checksum checks)
+docker compose up -d app
+
+# 4. Verify health & readiness probes (replace 8080 with 18090 if customized)
+docker compose ps
+docker compose logs --tail=50 app
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/readyz
 ```
 
-<Callout title="Preserve CREDENTIALS_ENCRYPTION_KEYS Offline" type="warn">
-Database dumps store encrypted ciphertext. Always store `CREDENTIALS_ENCRYPTION_KEYS` and `AGE_KEY_FILE` in a separate password vault (such as 1Password) — without the active key ring, restored mailbox and gateway credentials cannot be decrypted.
-</Callout>
+### Rolling Back
 
-## Observability & Commercial `cloud` Mode
+1. **Application-only rollback** (additive schema, no destructive DDL): Point `BRYFO_IMAGE` in `.env` back to the previous version tag and run `docker compose up -d app`.
+2. **Full point-in-time database + blob rollback**:
+   ```bash
+   ./scripts/restore.sh --dry-run ./backups/bryfo-backup-<TIMESTAMP>
+   ./scripts/restore.sh ./backups/bryfo-backup-<TIMESTAMP> --flush-valkey
+   ```
 
-- **Prometheus & Grafana**: Scrape `GET /metrics` (`Authorization: Bearer <METRICS_TOKEN>`) and import `deploy/monitoring/alerts.yml` (14 alert rules) + `deploy/monitoring/grafana-dashboard.json`.
-- **Cloud Mode (`DEPLOYMENT_MODE=cloud`)**: Enforces fail-closed webhook fulfillment (`/api/v1/webhooks/stripe`, `/api/v1/payments/callback/{provider}`), integer minor-unit dual-currency pricing (`USD` & `CNY`), expiring-first `credit_buckets` before permanent `paid_credits`, and `> 2 MiB` on-demand IMAP attachment caching. Isolate `/admin*` behind VPN, Cloudflare Access, or IP allowlists in production.
+---
+
+## 2. Encrypted Backups & Cross-Host Disaster Recovery
+
+Bryfo has **three irreplaceable stateful assets**:
+1. **PostgreSQL database** (`postgres.dump` — users, threads, `pgvector` embeddings, encrypted secrets, ledgers, settings).
+2. **Blob store** (`mail-blobs` volume or S3 bucket — SHA-256 deduplicated `.eml` sources and attachments, plus `stalwart-etc` & `stalwart-data` when Stalwart is enabled).
+3. **`CREDENTIALS_ENCRYPTION_KEYS` in `.env`** — intentionally **excluded** from backup archives so plaintext master keys never travel alongside encrypted dumps. Store your keyring separately in 1Password, Bitwarden, or KeePassXC.
+
+### Manual & Automated Cron Backups
+
+```bash
+# Default backup to ./backups (retains latest 7 snapshots)
+./scripts/backup.sh
+
+# Custom output path, 14-snapshot retention, and age public-key encryption
+./scripts/backup.sh --output-dir /mnt/backup/bryfo --keep 14 --age-recipient age1example...
+```
+
+Example daily `03:15` cron job (`crontab -e`):
+
+```bash title="crontab"
+15 3 * * * cd /srv/bryfo && ./scripts/backup.sh --output-dir /mnt/backup/bryfo --keep 14 >> /var/log/bryfo-backup.log 2>&1
+```
+
+Each `bryfo-backup-YYYYMMDDTHHMMSSZ/` directory contains `postgres.dump` (`.age`), `mail-blobs.tar.gz` / `s3-blobs.tar.gz` (`.age`), `metadata.json` (`format_version: 2`), and `SHA256SUMS`.
+
+### Cross-Host Restore Procedure
+
+```bash
+# 1. Create deploy/.env on the target host with the EXACT CREDENTIALS_ENCRYPTION_KEYS used when backed up
+cp deploy/.env.example deploy/.env && chmod 600 deploy/.env
+
+# 2. Start PostgreSQL and Valkey
+docker compose -f deploy/docker-compose.yml up -d postgres valkey
+
+# 3. Validate SHA256SUMS, PGDMP magic header, and archive manifest without mutating data
+./scripts/restore.sh --dry-run /mnt/backup/bryfo/bryfo-backup-20261125T031500Z
+
+# 4. Restore DB + blobs and flush stale Valkey locks/sessions
+./scripts/restore.sh /mnt/backup/bryfo/bryfo-backup-20261125T031500Z --flush-valkey
+```
+
+---
+
+## 3. Zero-Downtime Master Key Rotation (`bryfo rotate-keys`)
+
+`CREDENTIALS_ENCRYPTION_KEYS` supports comma-separated versioned keys (`1:<key1>,2:<key2>`): new writes always encrypt with the **highest version number**, while reads transparently decrypt older versions via each envelope's embedded `key_version`.
+
+1. **Back up first**: `./scripts/backup.sh`
+2. **Mint key version `2`**:
+   ```bash
+   echo "2:$(openssl rand -base64 32)"
+   ```
+3. **Append `2:...` alongside `1:...` in `.env`** and restart `app`:
+   ```dotenv
+   CREDENTIALS_ENCRYPTION_KEYS=1:<old-base64-key>,2:<new-base64-key>
+   ```
+   ```bash
+   docker compose -f deploy/docker-compose.yml up -d app
+   ```
+4. **Dry-run and execute online re-encryption** across all **5 PostgreSQL tables** (`mail_accounts`, `system_settings`, `users.totp_secret_enc`, `privacy_alias_configs`, `user_ai_configs`) and **2 live Valkey namespaces** (`privacy:sess:*` and `totp:pending:*`):
+   ```bash
+   docker compose -f deploy/docker-compose.yml exec app /usr/local/bin/bryfo rotate-keys --dry-run
+   docker compose -f deploy/docker-compose.yml exec app /usr/local/bin/bryfo rotate-keys
+   ```
+5. **Retire version `1`**: Verify mailbox sync, AI chat, and TOTP login in the UI, remove `1:<old-base64-key>,` from `.env`, and run `docker compose -f deploy/docker-compose.yml up -d app`.
+6. **Update your offline password vault** with key `2` (keep key `1` archived until older backups age out).
+
+---
+
+## 4. Prometheus, Alert Rules & Grafana Dashboard
+
+`GET /metrics` accepts `Authorization: Bearer <METRICS_TOKEN>` or an Admin session cookie. Import [`deploy/monitoring/alerts.yml`](https://github.com/bryfo/bryfo/blob/main/deploy/monitoring/alerts.yml) (`14` alert rules across `bryfo.availability`, `bryfo.capacity_and_queues`, and `bryfo.http_mail_and_billing`) and [`deploy/monitoring/grafana-dashboard.json`](https://github.com/bryfo/bryfo/blob/main/deploy/monitoring/grafana-dashboard.json) (`uid: bryfo-ops-overview`).
+
+```yaml
+scrape_configs:
+  - job_name: "bryfo"
+    metrics_path: "/metrics"
+    scrape_interval: 30s
+    authorization:
+      type: Bearer
+      credentials: "<METRICS_TOKEN>"
+    static_configs:
+      - targets: ["127.0.0.1:8080"]
+```
+
+Key operational alert signals:
+- `bryfo_db_up == 0` or `bryfo_valkey_up == 0` -> Critical datastore unreachable
+- `bryfo_valkey_memory_usage_ratio > 0.80` -> Inspect dead-letter queues or raise `BRYFO_VALKEY_MEM_LIMIT`
+- `bryfo_asynq_queue_tasks{state="archived"} > 0` -> Exhausted background jobs awaiting retry/clear in `/admin/infra`
+- `bryfo_mail_accounts_with_errors > 0` -> Expired IMAP/XOAUTH2 token or upstream ISP block
+- `bryfo_blob_fs_available_bytes / bryfo_blob_fs_total_bytes < 0.15` -> Local blob disk below `15%` free space
+
+---
+
+## 5. Troubleshooting & Emergency Sole-Admin Lockout Recovery
+
+### Valkey `OOM command not allowed` (`maxmemory` Reached)
+
+```bash
+docker compose -f deploy/docker-compose.yml exec valkey valkey-cli INFO memory
+docker compose -f deploy/docker-compose.yml exec valkey valkey-cli --bigkeys
+docker compose -f deploy/docker-compose.yml exec valkey valkey-cli BGREWRITEAOF
+```
+
+Retry or clear failed Asynq tasks in `/admin/infra`, or raise `BRYFO_VALKEY_MEM_LIMIT` and `--maxmemory` proportionally (keeping `--maxmemory` at `~70–75%` of container `mem_limit`).
+
+### PostgreSQL `could not resize shared memory segment` During HNSW Reindex
+
+Raise `shm_size` on `postgres` in `deploy/docker-compose.yml` from `256m` to `512m` and recreate `postgres`.
+
+### Emergency Sole-Admin 2FA or Password Lockout Recovery
+
+If you are the **only administrator**, lost both your TOTP device and all 10 recovery codes (or forgot your password without System SMTP configured), recover via SSH access to the Docker host:
+
+- **Clear Lost TOTP 2FA on an Admin Account**:
+  ```bash
+  docker compose exec postgres psql -U bryfo -d bryfo -c "
+    UPDATE users
+    SET totp_enabled = FALSE, totp_secret_enc = NULL, totp_recovery_hashes = NULL
+    WHERE email = 'admin@example.com';
+  "
+  ```
+  Sign in with your password immediately and re-enroll TOTP in `Settings -> Security`.
+- **Promote a Newly Invited / Temporary Account or Reset via SQL**: If you also lost the sole admin password and have no second admin to run `/admin/users -> Reset Password`, generate an Argon2id hash or temporarily register a second account (or set `open_registration` in `system_settings`) and promote it via `UPDATE users SET role = 'admin' WHERE email = '...';`, then reset the locked account from `/admin/users` and restore invite-only policy.
+
+---
+
+## 6. Commercial `DEPLOYMENT_MODE=cloud` Operations
+
+When `DEPLOYMENT_MODE=cloud` (or `BILLING_ENABLED=true`):
+
+1. **Webhook Endpoints** (all CSRF-exempt, fail-closed cryptographic verification + `SELECT ... FOR UPDATE` + `idempotency_key`):
+   - **Stripe (`USD`)**: `POST https://mail.example.com/api/v1/webhooks/stripe`
+   - **Alipay RSA2 (`CNY`)**: `POST https://mail.example.com/api/v1/payments/callback/alipay`
+   - **WeChat Pay V3 (`CNY`)**: `POST https://mail.example.com/api/v1/payments/callback/wxpay` (requires platform certificate map configured in `/admin/orders`)
+   - **EPay (`CNY`)**: `GET/POST https://mail.example.com/api/v1/payments/callback/epay`
+2. **Two-Step Order Refund Policy (`POST /api/v1/admin/orders/{order_no}/refund`)**:
+   - Clicking **Refund Order** in `/admin/orders` (Step-Up protected) atomically claws back local `credit_ledger` / `credit_buckets` grants and restores `prev_plan_snapshot` (`409 REFUND_INSUFFICIENT_CREDITS` if credits were already spent unless **Force refund** is checked to clamp balance to `0`).
+   - **Bryfo never calls upstream gateway refund APIs automatically** — always execute the actual monetary refund (and cancel any recurring Stripe Subscription) inside your Stripe / Alipay / WeChat Pay / EPay merchant dashboard.

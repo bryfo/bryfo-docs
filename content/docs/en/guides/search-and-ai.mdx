@@ -1,33 +1,86 @@
 ---
-title: Hybrid Search, AI Shield & 0-Credit BYOK
-description: Structured query operators, local attachment indexing, bidirectional PII redaction, personal voice, and Bring Your Own Key.
+title: Hybrid Search, Bidirectional PII Shield & 0-Credit BYOK
+description: Master structured search operators, attachment content indexing, concrete 7-validator PII redaction examples, writing-style learning, and 0-credit BYOK setup.
 ---
 
-## Hybrid Search & Query Operators
+Bryfo combines PostgreSQL lexical trigram search with `pgvector` HNSW semantic retrieval, while scrubbing sensitive personal and corporate data in Go before any prompt leaves your server.
 
-Press `/` anywhere in the workspace to combine deterministic filters with **Reciprocal Rank Fusion (`k=60`)** across `pg_trgm` lexical matching and `pgvector` HNSW semantic similarity:
+---
 
-| Operator | Example | Matches |
+## 1. Hybrid Search & Query Operators (`/`)
+
+Press **`/`** anywhere outside an input field to focus search (`GET /api/v1/ai/search`). Bryfo merges PostgreSQL `pg_trgm` lexical hits with `pgvector` HNSW cosine similarity using **Reciprocal Rank Fusion (`k=60`, `1.2x` semantic weight)**.
+
+### Structured Operators Reference
+
+| Operator | Syntax Examples | Matching Behavior |
 | :--- | :--- | :--- |
-| `from:` | `from:alice@example.com` `from:"Alice Chen"` | Sender address or display name |
-| `to:` | `to:finance@example.com` | `To` or `Cc` recipients |
-| `subject:` | `subject:"Q4 Forecast"` | Subject line substring |
-| `has:attachment` | `has:attachment` (`files`) | Threads with non-inline file attachments |
-| `is:` | `is:unread`, `is:read`, `is:starred`, `is:unstarred` | Read or starred status |
-| `after:` / `before:` | `after:2026-01-01 before:2026-12-31` | Thread activity date window |
-| `"..."` | `"signed master services agreement"` | Exact multi-word phrase |
+| `from:` | `from:alice@example.com` · `from:"Alice Chen"` | Case-insensitive match on sender address or display name |
+| `to:` | `to:finance@example.com` | Matches `To` or `Cc` recipients |
+| `subject:` | `subject:"Series A Term Sheet"` | Matches message subject line |
+| `has:` | `has:attachment` (`attachments`, `file`, `files`) | Restricts to threads with non-inline file attachments |
+| `is:` | `is:unread` · `is:read` · `is:starred` · `is:unstarred` | Filters by unread or star status |
+| `after:` | `after:2026-01-01` | Threads updated on or after `YYYY-MM-DD` (or RFC 3339 timestamp) |
+| `before:` | `before:2026-12-31` | Threads updated strictly before `YYYY-MM-DD` (or RFC 3339 timestamp) |
+| `"..."` | `"master services agreement"` | Exact multi-word phrase combined with semantic concepts |
 
-Non-inline local attachments up to **`2 MiB`** (`.txt`, `.csv`, `.html`, `.docx`, `.xlsx`, `.pptx`, `.pdf`) undergo pure-Go streaming text extraction (`8 MiB` zip-bomb guard, `4,000`-character cap) so document contents are searchable automatically.
+**Compound Query Example**:
 
-## Bidirectional PII Privacy Shield
+```text
+from:billing@vendor.example has:attachment after:2026-06-01 "annual renewal invoice"
+```
 
-1. **Mandatory Site Baseline**: Outbound AI prompts and tool outputs pass through 7 validators (`EMAIL`, `PHONE`, checksum `ID_CARD`, Luhn `BANK_CARD`, context-gated `OTP`, `SECRET` tokens/JWT/PEM/DB URIs, and `IP`).
-2. **Personal Privacy Overlay (`Settings → Personal Privacy`)**: Add custom regex patterns (project codenames, internal IDs) and test them live in the **Interactive Redaction Sandbox** (`POST /api/v1/privacy/try-it`).
-3. **Streaming Rehydration**: Placeholders map to AES-256-GCM encrypted Valkey entries (`privacy:sess:*`) and restore seamlessly via `StreamUnmasker` as tokens stream back.
+### Bounded Local Attachment Content Indexing
+Non-inline local attachments up to **`2 MiB`** in `.txt`, `.csv`, `.html`, `.docx`, `.xlsx`, `.pptx`, and `.pdf` formats undergo pure-Go text extraction (`8 MiB` decompression zip-bomb cap, `4,000`-rune per-message limit), making spreadsheets, contracts, and PDFs searchable alongside message bodies.
 
-## Personal Voice, Opt-In Pre-Drafts & 0-Credit BYOK
+---
 
-- **Personal Writing Style (`Settings → My AI`)**: Samples your `Sent` mail (`>= 3` messages), strips quotes/signatures, applies mandatory PII masking, and extracts an editable tone profile.
-- **Opt-In Auto Pre-Drafts**: Off by default (`auto_predraft_enabled = false`). When enabled, prepares voice-matched replies for actionable `Inbox` threads strictly as **unsent drafts** (`is_ai_predraft = true` — never sent automatically).
-- **Plain-English Mail Rules (`Settings → Rules`)**: Compiles natural-language prompts into validated deterministic `MailRuleInput` filters.
-- **0-Credit BYOK**: Connect your own public HTTPS OpenAI-compatible key in **Settings → My AI** (`KeyRing`-encrypted, `ForcePublicOnly: true` SSRF guard, **0 platform credits** charged).
+## 2. How the Bidirectional PII Privacy Shield Works
+
+Before any email thread, search result, or chat message is sent to a cloud LLM (both Site AI and BYOK), `backend/internal/privacy/` scrubs 7 built-in PII categories plus your personal rules, stores an AES-256-GCM encrypted mapping in Valkey (`privacy:sess:*`, `24h` TTL), and restores the original values live via `StreamUnmasker` as tokens stream back to your browser.
+
+### Concrete Before / After Redaction Examples
+
+| Validator | Sample Raw Input | Sent to LLM (`obfuscate` Mode) | Sent to LLM (`placeholder` Mode) | Validation Logic |
+| :--- | :--- | :--- | :--- | :--- |
+| `EMAIL` | `alice.chen@example.com` | `u_8f3a19c2@example.invalid` | `{{EMAIL_8f3a19c2}}` | RFC email grammar + deterministic surrogate |
+| `PHONE` | `+86 138 0013 8000` | `+86 139 4820 1934` | `{{PHONE_41b9e02a}}` | Country/carrier prefix & length check |
+| `ID_CARD` | `11010519900307887X` | `110105199001014239` | `{{ID_CARD_7c02d11f}}` | GB 11643-1999 18-digit ISO 7064 mod-11-2 checksum |
+| `BANK_CARD` | `4532 0151 1283 0366` | `4532 7820 4910 3812` | `{{BANK_CARD_92ae10b4}}` | 13–19 digits passing Luhn mod-10 check |
+| `OTP` | `Your verification code is 849201` | `Your verification code is [OTP_1]` | `Your verification code is {{OTP_1a9f0021}}` | Context-gated (`code`, `OTP`, `验证码`, etc.) so ordinary numbers aren't mangled |
+| `SECRET` | `sk-proj-abc123...` / JWT / `postgres://...` / PEM | `[REDACTED_SECRET_1]` | `{{SECRET_55d8c301}}` | Prefix detectors, JWT structure, DB URIs & PEM headers |
+| `IP` | `198.51.100.42` | `192.0.2.18` | `{{IP_30f1a88c}}` | Validated IPv4 / IPv6 literal |
+
+### Adding Custom Rules in Personal Privacy Overlay (`Settings -> Personal Privacy`)
+
+Users can layer custom **Go RE2** regular expressions and personal allowlist entries atop the site baseline (users can make redaction stricter, never weaker):
+
+- **Internal Customer / Ticket IDs**: `\bCUS-[0-9]{6,10}\b`
+- **Confidential Project Codenames**: `(?i)\bProject\s+(Apollo|Hyperion)\b`
+- **Tax / VAT / Contract Numbers**: `\bMSA-20[0-9]{2}-[A-Z0-9]{5}\b`
+
+Test your regexes against real sample paragraphs in the **Interactive Redaction Sandbox** (`POST /api/v1/privacy/test`) before saving.
+
+---
+
+## 3. Personal Writing Style & Opt-In Pre-Drafts (`Settings -> My AI`)
+
+- **Learn from Sent Mail (`POST /api/v1/ai/my-style/learn`)**: Requires at least **`3` sent messages** (`400 INSUFFICIENT_SENT_SAMPLES` if fewer). Bryfo strips quoted reply chains and signatures, scrubs all PII first, and distills a concise tone/greeting/sign-off profile that you can inspect, edit, or turn off anytime.
+- **Opt-In Auto Pre-Drafts (`auto_predraft_enabled`)**: Disabled by default. When enabled, actionable primary `Inbox` emails receive a voice-matched draft (`is_ai_predraft = true`). **Bryfo never auto-sends AI drafts** — review, edit, or discard the draft banner inside the thread reader.
+
+---
+
+## 4. 0-Credit Bring Your Own Key (BYOK)
+
+In **Settings -> My AI**, switch **AI Mode** to **Bring Your Own Key (BYOK)** to call your own OpenAI-compatible provider directly:
+
+| Provider | Base URL (`byok_base_url`) | Example Chat Model | Example Classify Model |
+| :--- | :--- | :--- | :--- |
+| **OpenAI** | `https://api.openai.com/v1` | `gpt-4.1-mini` | `gpt-4.1-nano` |
+| **OpenRouter** | `https://openrouter.ai/api/v1` | `anthropic/claude-sonnet-4` | `openai/gpt-4.1-nano` |
+| **DeepSeek** | `https://api.deepseek.com/v1` | `deepseek-chat` | `deepseek-chat` |
+| **Google Gemini (OpenAI-compat)** | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-flash` | `gemini-2.5-flash-lite` |
+
+- **Zero Platform Credit Cost**: In `cloud` mode, BYOK requests consume **`0` platform credits**.
+- **PII Shield Stays Active**: Outbound prompts still pass through local PII masking + Valkey `StreamUnmasker`.
+- **Public-Only SSRF Guard**: User BYOK always dials via `strictPublicOnlyDialer` (`ForcePublicOnly: true`), rejecting loopback, RFC 1918 LAN IPs, and cloud metadata addresses in both `cloud` and `self_hosted` modes (`400 BYOK_SSRF_BLOCKED`). *(To connect a local LAN Ollama/vLLM server in `self_hosted` mode, configure it as the instance's **Site AI** in `/admin/ai` instead.)*

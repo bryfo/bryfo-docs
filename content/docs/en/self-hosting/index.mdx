@@ -1,11 +1,73 @@
 ---
-title: 4-Variable Docker Quick Start
-description: Launch Bryfo in minutes with Docker Compose and 4 bootstrap environment variables.
+title: Quick Start & Initial Admin Account
+description: Deploy Bryfo with Docker Compose, create your first administrator account, choose LAN HTTP vs. HTTPS reverse proxy, and complete your 5-minute post-boot setup.
 ---
 
-Bryfo requires **no pre-configured S3 bucket, external OAuth app, or AI key** to start receiving and sending mail. Out of the box, `self_hosted` mode uses local deduplicated storage (`/data/blobs`) and hot-reloads optional integrations from `/admin/*`.
+Bryfo (`DEPLOYMENT_MODE=self_hosted`) runs as a single Go binary paired with PostgreSQL 17 (`pgvector`) and Valkey 8 (`Asynq`). You **do not** need S3 object storage, OAuth apps, or AI API keys before starting — mail syncing, sending, rules, search, and local SHA-256 deduplicated blob storage (`/data/blobs`) work out of the box, and external integrations can be enabled live inside `/admin` after you sign in.
 
-## 1. Download `docker-compose.yml` & `.env`
+---
+
+## 1. Host Prerequisites & Compose Flavors
+
+### System Requirements
+
+| Deployment Profile | vCPU | RAM | Disk | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Core Workspace** (`app` + `postgres` + `valkey`) | 2 vCPU | `4 GiB` (`2 GiB` min) | `20 GiB+` SSD | Covers multi-account IMAP `IDLE`, full-text search, rules, and cloud/BYOK AI |
+| **Core + Managed Stalwart Mailserver** | 2 vCPU | `4–6 GiB` | `40 GiB+` SSD | Adds `+384 MiB` container cap; requires clean public IPv4/IPv6 with inbound port `25/tcp` & PTR |
+| **Core + Local `bge-m3` Embedding Sidecar** | 4 vCPU | `8–15 GiB` | `40 GiB+` SSD | Runs Hugging Face TEI INT8 ONNX (`~3.5 GiB` RAM cap) with zero external embedding API calls |
+
+### Two Compatible Docker Compose Stacks
+
+Both Compose files share the same project volumes (`mail-blobs`, `pg-data`, `valkey-data`) and pull the Cosign-signed multi-arch image (`ghcr.io/bryfo/bryfo:latest`, `linux/amd64` and `linux/arm64`):
+
+1. **Standard Quick-Start (`docker-compose.yml` at repo root)**: Clean ~55-line file designed for CLI, 1Panel, Portainer, Dockge, and home/office NAS without cloning the full repository.
+2. **Hardened Production & Sidecar Stack (`deploy/docker-compose.yml`)**: Adds `read_only: true` root filesystem, `cap_drop: [ALL]`, `no-new-privileges`, container memory caps, rotated JSON logs, and optional Stalwart (`deploy/docker-compose.mailserver.yml`) or TEI (`deploy/docker-compose.embedding.yml`) sidecar overlays. See [Production Hardening & Reverse Proxy](/docs/self-hosting/production-hardening).
+
+---
+
+## 2. How Initial Admin Credentials & Registration Work
+
+<Callout title="No Default admin/admin Password — Set BOOTSTRAP_ADMIN_* Before First Boot" type="warn">
+For security, **Bryfo ships with zero hardcoded default usernames or passwords**, and `DEPLOYMENT_MODE=self_hosted` defaults to **Invite-Only Registration** (`open_registration = false`).
+
+If you start a brand-new database without setting `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` in `.env`, the `/login` screen will have no account to sign into, and `/register` will reject signups with `403 INVALID_INVITE` because no administrator exists yet to generate an invite code.
+</Callout>
+
+### Exact Rules of `EnsureBootstrapAdmin`
+
+At process startup, Bryfo checks `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD`:
+
+- **Runs Only on an Empty Database**: Seeds the initial account **only when `SELECT COUNT(*) FROM users` is `0`**. Once at least one user exists in PostgreSQL, `BOOTSTRAP_ADMIN_*` variables are completely ignored on future restarts.
+- **Password Policy**:
+  - Length must be **`8` to `128` characters** (`>= 8` Unicode runes and `<= 128` UTF-8 bytes), hashed at rest with **Argon2id** (`t=3, m=64 MiB, p=2`).
+  - The literal placeholder `"ChangeMe123!"` is explicitly rejected at boot (`insecure placeholder BOOTSTRAP_ADMIN_PASSWORD "ChangeMe123!" is prohibited`).
+- **Display Name & Role**: `BOOTSTRAP_ADMIN_NAME` defaults to `"Admin"`. The created account receives `role = 'admin'` and `email_verified_at = now()`.
+- **Clean Up After First Sign-In**: After logging in and enabling 2FA, you can safely delete `BOOTSTRAP_ADMIN_PASSWORD` from your `.env` file.
+
+### Already Booted Without Setting `BOOTSTRAP_ADMIN_*`?
+
+If your containers are already running with `0` users and you are stuck on `/login` or `/register`, you do **not** need to wipe volumes:
+
+```bash
+# 1. Append your admin email and strong password to .env
+cat <<'EOF' >> .env
+BOOTSTRAP_ADMIN_EMAIL=admin@example.com
+BOOTSTRAP_ADMIN_PASSWORD=ReplaceWithAStrongPassword!2026
+EOF
+
+# 2. Recreate the app container so startup runs EnsureBootstrapAdmin
+docker compose up -d app
+
+# 3. Confirm you see "bootstrapped initial admin user" in the startup logs
+docker compose logs --tail=30 app
+```
+
+---
+
+## 3. Download & Configure `.env` (Choose Your Network Profile)
+
+Download `docker-compose.yml` and `.env.example` into a clean directory:
 
 ```bash
 mkdir bryfo && cd bryfo
@@ -14,37 +76,103 @@ curl -fsSL https://raw.githubusercontent.com/bryfo/bryfo/main/.env.example -o .e
 chmod 600 .env
 ```
 
-Set the **4 required bootstrap keys** in `.env`:
+Generate random secrets for PostgreSQL and the master AES-256-GCM `KeyRing`:
+
+```bash
+# Generate POSTGRES_PASSWORD:
+openssl rand -hex 24
+
+# Generate CREDENTIALS_ENCRYPTION_KEYS (back this up in 1Password / Bitwarden!):
+echo "1:$(openssl rand -base64 32)"
+```
+
+<Callout title="APP_PUBLIC_URL Must Match Your Exact Browser URL" type="info">
+Bryfo derives two security protections directly from `APP_PUBLIC_URL`:
+1. **`Secure` Session Cookie (`bryfo_session`)**: Automatically enabled whenever `APP_PUBLIC_URL` starts with `https://`. Browsers silently drop `Secure` cookies over plain `http://` (except `localhost`).
+2. **CSRF Origin Verification**: Every `POST`/`PUT`/`PATCH`/`DELETE` verifies `Origin` / `Referer` against `APP_PUBLIC_URL`.
+
+Always match `APP_PUBLIC_URL` to the exact scheme, hostname/IP, and port you open in your browser.
+</Callout>
+
+### Profile A: Production Domain Behind HTTPS Reverse Proxy (Recommended)
+
+Use this profile when Nginx, Caddy, Traefik, or Cloudflare Tunnel terminates TLS on `https://mail.example.com` and forwards to loopback `127.0.0.1:8080`:
 
 ```dotenv
 DEPLOYMENT_MODE=self_hosted
 APP_PUBLIC_URL=https://mail.example.com
-POSTGRES_PASSWORD=<openssl rand -hex 24>
-CREDENTIALS_ENCRYPTION_KEYS=1:<openssl rand -base64 32>
+BRYFO_LISTEN_HOST=127.0.0.1
+BRYFO_HTTP_PORT=8080
+TRUSTED_PROXIES=127.0.0.1/32
+
+POSTGRES_PASSWORD=<paste-openssl-rand-hex-24>
+CREDENTIALS_ENCRYPTION_KEYS=1:<paste-openssl-rand-base64-32>
+
+BOOTSTRAP_ADMIN_EMAIL=admin@example.com
+BOOTSTRAP_ADMIN_PASSWORD=<8-to-128-char-strong-password>
+BOOTSTRAP_ADMIN_NAME=Admin
 ```
 
-## 2. Start & Verify Readiness
+### Profile B: Localhost or Home/Office LAN Direct HTTP (NAS / 1Panel / Portainer)
+
+Use this profile when testing directly via IP + port on a trusted LAN (for example `http://192.0.2.10:8080`) without TLS:
+
+```dotenv
+DEPLOYMENT_MODE=self_hosted
+APP_PUBLIC_URL=http://192.0.2.10:8080
+BRYFO_LISTEN_HOST=0.0.0.0
+BRYFO_HTTP_PORT=8080
+
+POSTGRES_PASSWORD=<paste-openssl-rand-hex-24>
+CREDENTIALS_ENCRYPTION_KEYS=1:<paste-openssl-rand-base64-32>
+
+BOOTSTRAP_ADMIN_EMAIL=admin@example.com
+BOOTSTRAP_ADMIN_PASSWORD=<8-to-128-char-strong-password>
+```
+
+---
+
+## 4. Launch Containers & Verify Readiness
 
 ```bash
 docker compose up -d
 curl -fsS http://127.0.0.1:8080/readyz
 ```
 
-<Callout title="Important: Keep Named Volume mail-blobs or Fix Host Bind-Mount Ownership" type="warn">
-The `bryfo` container runs as non-root `USER bryfo` (`Dockerfile`). Keep the default Docker named volume `mail-blobs:/data/blobs` whenever possible.
+Expected healthy response:
 
-If you replace it with a host directory bind mount (for example `./blobs:/data/blobs` created by `root`), `/data/blobs` will fail with `permission denied` during mail sync and raw MIME persistence. Fix ownership once with:
+```json
+{"status":"ok","checks":{"postgres":"ok","valkey":"ok"}}
+```
+
+<Callout title="Keep Named Volume mail-blobs or Grant Ownership on Host Bind Mounts" type="warn">
+Inside the container, Bryfo runs as unprivileged `USER bryfo` (non-root). Keep the default named Docker volume `mail-blobs:/data/blobs` whenever possible.
+
+If you replace `mail-blobs` with a host directory bind mount (e.g. `./blobs:/data/blobs`, created as `root:root` by Docker), local `.eml` and attachment writes will fail with `permission denied` (emails won't sync in, and sent emails remain stuck in Drafts). Fix ownership once with:
 ```bash
 docker compose exec -u 0 app chown -R bryfo:bryfo /data/blobs
 ```
 </Callout>
 
-## Bootstrap Environment Variables Reference
+---
 
-| Variable | Default / Format | Purpose |
+## 5. First Sign-In & 5-Minute Post-Boot Checklist
+
+1. **Sign In**: Open `APP_PUBLIC_URL` in your browser and log in with `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD`.
+2. **Enable TOTP 2FA (`Settings -> Security`)**: Scan the QR code with your authenticator app, verify a 6-digit code, and store the **10 single-use recovery codes** in your password manager. Privileged `/admin` mutations will now use your TOTP code for 10-minute `X-Bryfo-Step-Up` elevation.
+3. **Clean `.env` & Vault Backup**: Save `CREDENTIALS_ENCRYPTION_KEYS` and `POSTGRES_PASSWORD` in your offline password vault, and optionally remove `BOOTSTRAP_ADMIN_PASSWORD` from `.env`.
+4. **Invite Team Members (`/admin/security -> Invite Codes`)**: Click **Create Invite** (specify `Max Uses` and optional expiration) and share the invite code so teammates can register at `/register`. (Alternatively, configure OIDC SSO or toggle **Open Registration** if running on an isolated intranet.)
+5. **Connect Your First Mailbox (`Sidebar -> Add Account`)**: Pick a built-in preset (`Gmail`, `Outlook`, `NetEase 163`, `QQ Mail`, `LarkSuite`, `iCloud`) or enter custom IMAP/SMTP credentials. See [Connecting Mailboxes & Archive Import](/docs/guides/connecting-mail).
+
+---
+
+## 6. Common First-Boot Troubleshooting
+
+| Symptom | Root Cause | Exact Fix |
 | :--- | :--- | :--- |
-| `APP_PUBLIC_URL` | `https://mail.example.com` | Canonical HTTPS origin (`COOKIE_SECURE` auto-enables on `https://`) |
-| `CREDENTIALS_ENCRYPTION_KEYS` | `1:<base64-32B>[,2:<base64-32B>]` | Multi-key AES-256-GCM keyring (all-zero keys rejected at boot) |
-| `TRUSTED_PROXIES` | `127.0.0.1/32` | Reverse-proxy CIDRs permitted to supply `X-Forwarded-For` / `X-Real-IP` |
-| `DEPLOYMENT_MODE` | `self_hosted` (`self_hosted` \| `cloud`) | Single-tenant unlimited mode vs. multi-tenant SaaS mode |
-| `BOOTSTRAP_ADMIN_EMAIL` / `PASSWORD` | Optional first-boot seed | Creates the initial `admin` user (`ChangeMe123!` is rejected) |
+| Cannot sign in on first boot; `/register` asks for an **Invite Code** | `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` were left empty when `users` table was empty | Add both variables to `.env` and run `docker compose up -d app` |
+| `POST /api/v1/auth/login` returns `200`, then browser immediately bounces back to `/login` | `APP_PUBLIC_URL` is `https://...` (`COOKIE_SECURE=true`), but you accessed `http://...` over plain HTTP so the browser dropped `bryfo_session` | Either access via HTTPS reverse proxy, or set `APP_PUBLIC_URL=http://<ip>:8080` to match your HTTP URL |
+| Login or settings save fails with `403` CSRF / Origin error | Browser URL host/port differs from `APP_PUBLIC_URL` (e.g., `APP_PUBLIC_URL=http://localhost:8080` while opening `http://192.0.2.10:8080`) | Set `APP_PUBLIC_URL` to the exact origin opened in the browser and run `docker compose up -d app` |
+| Container exits at boot mentioning `CREDENTIALS_ENCRYPTION_KEYS` | Key is empty, not 32 decoded bytes, or all-zero placeholder | Generate a valid key via `echo "1:$(openssl rand -base64 32)"` |
+| Mail account connects, SMTP sends, but Inbox stays empty & sent mail stays in Drafts | Host bind mount on `/data/blobs` owned by `root` instead of `bryfo` | Run `docker compose exec -u 0 app chown -R bryfo:bryfo /data/blobs` |
+| Real-time new mail & AI chat hang until finished behind Nginx/Caddy | Reverse proxy is buffering Server-Sent Events (`/api/v1/events` and `/api/v1/ai/conversations/*/messages`) | Add `proxy_buffering off;` (Nginx) or `flush_interval -1` (Caddy) — see [Production Hardening](/docs/self-hosting/production-hardening) |

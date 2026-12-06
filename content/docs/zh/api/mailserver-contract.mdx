@@ -1,30 +1,180 @@
 ---
-title: 托管自建邮局 API 契约（Rev 2）
-description: Stalwart v1.2.1 托管域名邮箱的路由、202 异步持久队列、前缀校验与错误码规范。
+title: 托管邮局 API 契约 (Rev 2)
+description: /api/v1/admin/mailserver 与 /api/v1/mailserver 的完整路由、TypeScript DTO 定义、202 异步任务轮询、全部 27 个错误码与邮箱前缀校验向量。
 ---
 
-`/api/v1/admin/mailserver/*` 与 `/api/v1/mailserver/*` 全线响应均携带 `Cache-Control: no-store`、拒绝未知 JSON 字段（`DisallowUnknownFields`），并在所有事件与审计日志中屏蔽上游管理密钥与私钥。
+本规范定义 Bryfo 托管 Stalwart v1.2.1 邮局控制面（`/api/v1/admin/mailserver` 与 `/api/v1/mailserver`）的 **Rev 2** 完整协议契约。
 
-## 核心路由一览
+- **安全与缓存约定**：继承 `bryfo_session` Cookie、CSRF 校验、`X-Bryfo-Step-Up` 提权以及 `{ "code", "error", "details" }` 错误信封。子系统内全部响应均输出 `Cache-Control: no-store`，写接口启用严格字段校验（`DisallowUnknownFields`），上游管理密钥（`admin_secret`）绝不回显。
 
-| 路径 | 方法 | Step-Up | 成功响应 |
-| :--- | :--- | :--- | :--- |
-| `/api/v1/admin/mailserver/config` | `GET` / `PUT` | `PUT` 需提权 | `200 ConfigResponse` |
-| `/api/v1/admin/mailserver/test` | `POST` | 是 | `200 ConnectionTest`（探测 `jmap`、`imap`、`smtp`） |
-| `/api/v1/admin/mailserver/domains` | `GET` / `POST` | `POST` 需提权 | `200 Page<Domain>` / `202 OperationAccepted` |
-| `/api/v1/admin/mailserver/domains/{id}/verify-dns` | `POST` | 是 | `200 Domain`（校验 `ownership`、`mx`、`spf`、`dkim`、`dmarc`） |
-| `/api/v1/admin/mailserver/mailboxes` | `GET` / `POST` | `POST` 需提权 | `200 Page<AdminMailbox>` / `202 OperationAccepted` |
-| `/api/v1/mailserver/claimable-domains` | `GET` | 否 | `200 ClaimableDomainsResponse` |
-| `/api/v1/mailserver/claim` | `POST` | 否 | `202 OperationAccepted`（支持 `Idempotency-Key` 幂等） |
-| `/api/v1/mailserver/mailboxes/{id}/reset-client-password` | `POST` | 是 | `200 ClientPasswordResponse`（仅 `self_hosted` 允许） |
-| `/api/v1/mailserver/mailboxes/{id}` | `DELETE` | 是 | `202 OperationAccepted` |
+---
 
-## Localpart 格式与保留前缀规则
+## 1. 路由总表
 
-用户自申领前缀须匹配 `1–64` 位小写 ASCII 字符且禁止连续点号 `..`：
+### 管理端接口（`/api/v1/admin/mailserver`，要求 `role = 'admin'`）
+
+| 方法与相对路径 | Step-Up | 请求体 / 查询参数 | 成功响应 |
+| :--- | :---: | :--- | :--- |
+| `GET /config` | 否 | — | `200 ConfigResponse` |
+| `PUT /config` | **是** | `ConfigInput` | `200 ConfigResponse` |
+| `POST /test` | **是** | `{ config?: ConfigInput }` | `200 ConnectionTest` |
+| `GET /domains` | 否 | `limit?, offset?` | `200 Page<Domain>` |
+| `POST /domains` | **是** | `DomainCreate`（支持 `Idempotency-Key`） | `202 OperationAccepted` |
+| `PATCH /domains/{id}` | **是** | `DomainPatch` | `200 Domain` |
+| `DELETE /domains/{id}` | **是** | — | `202 OperationAccepted` |
+| `POST /domains/{id}/verify-dns` | **是** | — | `200 Domain` |
+| `GET /mailboxes` | 否 | `limit?, offset?, domain_id?, user_id?, status?, q?` | `200 Page<AdminMailbox>` |
+| `POST /mailboxes` | **是** | `MailboxAssign`（支持 `Idempotency-Key`） | `202 OperationAccepted` |
+| `PATCH /mailboxes/{id}` | **是** | `MailboxPatch` | `202 OperationAccepted` |
+| `DELETE /mailboxes/{id}` | **是** | — | `202 OperationAccepted` |
+| `GET /cleanup-tasks` | 否 | `limit?, offset?, status?, kind?` | `200 Page<Operation>` |
+| `GET /cleanup-tasks/{id}` | 否 | — | `200 Operation` |
+
+### 用户端接口（`/api/v1/mailserver`，严格隔离在当前登录用户 `user_id` 下）
+
+| 方法与相对路径 | Step-Up | 请求体 | 成功响应 |
+| :--- | :---: | :--- | :--- |
+| `GET /claimable-domains` | 否 | — | `200 ClaimableDomainsResponse` |
+| `POST /claim` | 否 | `MailboxClaim`（支持 `Idempotency-Key`） | `202 OperationAccepted` |
+| `POST /mailboxes/{id}/reset-client-password` | **是** | — | `200 ClientPasswordResponse` |
+| `DELETE /mailboxes/{id}` | **是** | — | `202 OperationAccepted` |
+| `GET /cleanup-tasks/{id}` | 否 | — | `200 Operation` |
+
+---
+
+## 2. TypeScript 数据结构定义（DTO）
+
+```ts
+type UUID = string;
+type Timestamp = string; // UTC RFC 3339
+type Mode = "cloud" | "self_hosted";
+type AllocationMode = "admin_only" | "self_claim";
+type PlanID = string; // ^[a-z0-9][a-z0-9_-]{0,63}$
+type DomainStatus = "provisioning" | "active" | "deleting" | "failed";
+type DKIMAlgorithm = "ed25519" | "rsa2048";
+type MailboxStatus = "provisioning" | "active" | "suspended" | "deleting" | "failed";
+type SendDisabledReason = "admin_suspended" | "user_disabled" | "plan_downgrade";
+type OperationStatus = "pending" | "running" | "retrying" | "succeeded" | "failed" | "superseded";
+type OperationKind =
+  | "domain_create"
+  | "domain_delete"
+  | "account_provision"
+  | "account_update"
+  | "account_suspend"
+  | "account_restore"
+  | "account_destroy"
+  | "credential_revoke"
+  | "orphan_reconcile";
+
+interface Endpoint {
+  host: string;
+  port: number;
+  security: "tls" | "starttls";
+  tls_server_name?: string;
+}
+
+interface Config {
+  enabled: boolean;
+  provider_kind: "sidecar" | "external";
+  public_hostname: string;
+  public_ipv4?: string;
+  public_ipv6?: string;
+  jmap_base_url: string;
+  jmap_auth: "basic" | "bearer";
+  admin_username: string | null;
+  internal_imap: Endpoint;
+  internal_smtp: Endpoint;
+  external_client: { imap: Omit<Endpoint, "tls_server_name">; smtp: Omit<Endpoint, "tls_server_name"> } | null;
+}
+
+interface DNSRecord {
+  purpose: "ownership" | "mx" | "spf" | "dkim" | "dmarc";
+  name: string;
+  type: "TXT" | "MX";
+  expected: string;
+  found: string[];
+  status: "unchecked" | "pass" | "missing" | "mismatch" | "error";
+}
+
+interface ManagedMailbox {
+  id: UUID;
+  domain_id: UUID;
+  mail_account_id: UUID | null;
+  localpart: string;
+  email: string;
+  quota_bytes: number;
+  status: MailboxStatus;
+  send_disabled_reasons: SendDisabledReason[];
+  external_client_allowed: boolean;
+  external_client_enabled: boolean;
+  created_by: "admin" | "self_claim";
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+interface OperationAccepted {
+  operation_id: UUID;
+  status_url: string;
+  domain_id: UUID | null;
+  mailbox_id: UUID | null;
+}
+```
+
+### 与 `/api/v1/accounts` 的兼容约束
+- `GET /api/v1/accounts` 的每个账户对象包含 `is_managed: boolean` 与 `managed_mailbox: ManagedMailbox | null`。
+- 对托管邮箱调用 `PATCH /api/v1/accounts/{id}` 仅允许修改 `display_name`、`color_hex` 与用户级 `paused`；尝试修改密码、用户名或服务器地址返回 `409 MANAGED_ACCOUNT_FIELD_READ_ONLY`。
+- 对托管邮箱直接调用 `DELETE /api/v1/accounts/{id}` 会返回 `409 MANAGED_MAILBOX_RELEASE_REQUIRED`（须走 `DELETE /api/v1/mailserver/mailboxes/{id}` 触发上游销户回收）。
+
+---
+
+## 3. 全部 27 个错误码速查表
+
+| HTTP | `code` | 触发条件说明 |
+| :---: | :--- | :--- |
+| `400` | `VALIDATION_ERROR` | 字段格式错误、非法枚举或包含未声明的 JSON 属性 |
+| `400` | `INVALID_LOCALPART` | 邮箱前缀 `localpart` 违反语法规则 |
+| `400` | `MANAGED_MAILBOX_RESERVED` | 自助认领前缀命中系统或域名保留前缀 |
+| `400` | `MAILSERVER_CREDENTIAL_REQUIRED` | 首次配置或更换 JMAP 地址/认证方式时未提交 `admin_secret` |
+| `400` | `MAILSERVER_ENDPOINT_BLOCKED` | JMAP/IMAP/SMTP 端点违反 `netguard` 安全策略 |
+| `401` | `UNAUTHORIZED` | 未登录或会话已失效 |
+| `403` | `FORBIDDEN` | 非管理员访问管理端接口 |
+| `403` | `STEP_UP_REQUIRED` | 缺少有效的 `X-Bryfo-Step-Up` 提权令牌 |
+| `403` | `PLAN_REQUIRED` | 当前订阅套餐低于域名的 `min_plan_id` 要求 |
+| `403` | `GRACE_PERIOD_READ_ONLY` | 订阅欠费宽限期内禁止新认领邮箱 |
+| `403` | `ACCOUNT_QUOTA_EXCEEDED` | 用户绑定的总邮箱数已达上限 |
+| `403` | `EXTERNAL_CLIENT_NOT_ALLOWED` | 当前运行模式或邮箱策略禁止签发外部客户端密码 |
+| `403` | `MANAGED_MAILBOX_SEND_DISABLED` | 该托管邮箱已被限制外发（见 `send_disabled_reasons`） |
+| `404` | `NOT_FOUND` | 目标资源不存在或不属于当前用户 |
+| `409` | `MANAGED_MAILBOX_RELEASE_REQUIRED` | 误用普通 `/accounts/{id}` 删除接口操作托管邮箱 |
+| `409` | `MANAGED_ACCOUNT_CONFLICT` | 手动或 OAuth 绑定的邮箱地址与托管邮箱冲突 |
+| `409` | `MANAGED_ACCOUNT_FIELD_READ_ONLY` | 试图修改托管邮箱的只读服务器/认证字段 |
+| `409` | `MANAGED_MAILBOX_STATE_CONFLICT` | 当前邮箱状态不允许执行目标状态迁移 |
+| `409` | `MANAGED_MAILBOX_LIMIT_REACHED` | 用户在该域名下认领的邮箱数已达上限（`1–50`） |
+| `409` | `ADDRESS_UNAVAILABLE` | 邮箱地址已被占用或上游 Stalwart 中已存在同名主体 |
+| `409` | `DOMAIN_UNAVAILABLE` | 域名已存在、已停用或未开启 `self_claim` |
+| `409` | `DOMAIN_NOT_VERIFIED` | 域名尚未通过 5 项 DNS 核验（禁止提前开启 `self_claim`） |
+| `409` | `DOMAIN_IN_USE` | 域名下仍存在未销毁的邮箱、在途任务或上游残留对象 |
+| `409` | `MAILSERVER_PROVIDER_IN_USE` | 存在活跃托管资源时禁止直接切换至另一台 Stalwart 实例 |
+| `409` | `IDEMPOTENCY_CONFLICT` | 同一 `Idempotency-Key` 被用于不同的请求参数负载 |
+| `429` | `RATE_LIMITED` | 触发接口速率限制 |
+| `502` / `503` / `500` | `MAILSERVER_UPSTREAM_ERROR` · `EMERGENCY_READ_ONLY` · `MAILSERVER_DISABLED` · `MAILSERVER_UNAVAILABLE` · `INTERNAL_ERROR` | 上游 JMAP 拒绝、全站只读熔断或邮局服务暂不可达 |
+
+---
+
+## 4. 前缀校验正则、24 个内置保留词与测试向量
+
+仅允许 `1–64` 位全字符串小写 ASCII 匹配，禁止连续点号 `..` 与末尾换行符 `\n`：
 
 ```regex
 ^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$
 ```
 
-内置自申领保留前缀（`startsWith` 语义拦截，仅管理员可指派）：`abuse`、`postmaster`、`mailer-daemon`、`root`、`admin`、`webmaster`、`hostmaster`、`noc`、`security`、`noreply`、`no-reply`、`system`、`support`、`billing`、`sales`、`info`、`contact`、`legal`、`privacy`、`dmarc`、`tlsrpt`、`autoconfig`、`autodiscover`、`bryfo`，并合并域名级 `custom_reserved_localparts`。
+**24 个内置自助认领保留前缀（按 `startsWith` 前缀匹配）**：
+`abuse`、`postmaster`、`mailer-daemon`、`root`、`admin`、`webmaster`、`hostmaster`、`noc`、`security`、`noreply`、`no-reply`、`system`、`support`、`billing`、`sales`、`info`、`contact`、`legal`、`privacy`、`dmarc`、`tlsrpt`、`autoconfig`、`autodiscover`、`bryfo`（并与单域名自定义的 `custom_reserved_localparts` 合并）。
+
+| 输入样例 | 自助认领判定结果 |
+| :--- | :--- |
+| `a`、`hi`、`a.b`、`a_b`、`a-b`、`x9`、`64 个 a` | 合法通过 |
+| `""`、`65 个 a`、`a..b`、`.ab`、`ab.`、`-ab`、`ab_`、`a+b`、`A`、`" hi"`、`"hi\n"` | `400 INVALID_LOCALPART` |
+| `admin`、`admin-team`、`abuse2`、`noreply`、`no-reply` | `400 MANAGED_MAILBOX_RESERVED` |
+| `hi` *（上游 Stalwart 已存在同名账号）* | `409 ADDRESS_UNAVAILABLE` |

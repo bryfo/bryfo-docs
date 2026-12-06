@@ -1,11 +1,73 @@
 ---
-title: 4 变量 Docker 快速启动
-description: 仅需 4 个基础环境变量即可拉起完整的自托管 Bryfo 实例。
+title: 快速启动与初始管理员账号
+description: 使用 Docker Compose 部署 Bryfo，配置首次启动管理员账号密码，区分局域网 HTTP 直连与公网 HTTPS 反代，并完成首次登录后的 5 分钟初始化。
 ---
 
-Bryfo 自托管（`self_hosted`）**无需预先配置 S3 对象存储、OAuth 应用或 AI 密钥**即可直接收发邮件：开箱默认使用本地 SHA-256 去重存储（`/data/blobs`），其余扩展能力均可在登录 `/admin/*` 后热重载配置。
+Bryfo 自托管模式（`DEPLOYMENT_MODE=self_hosted`）由单个 Go 二进制文件搭配 PostgreSQL 17（`pgvector`）与 Valkey 8（`Asynq`）组成。**首次启动无需预先准备 S3 对象存储、OAuth 应用或 AI API Key**：多邮箱收发、过滤规则、全文检索以及本地 SHA-256 去重文件存储（`/data/blobs`）开箱即用；OIDC、Google/Microsoft XOAUTH2、S3/R2 存储、AI 模型池与自建邮局均可在登录 `/admin` 后实时热配置。
 
-## 1. 下载编排文件与环境变量模板
+---
+
+## 1. 服务器配置要求与编排文件选择
+
+### 硬件与资源规划
+
+| 部署形态 | CPU | 内存 | 磁盘空间 | 适用说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| **核心工作台**（`app` + `postgres` + `valkey`） | 2 核 | `4 GiB`（最低 `2 GiB`） | `20 GiB+` SSD | 满足多邮箱常驻 IMAP `IDLE`、全文检索、规则与云端/BYOK AI |
+| **核心 + Stalwart 自建域名邮局 Sidecar** | 2 核 | `4–6 GiB` | `40 GiB+` SSD | 邮局容器默认限额 `384 MiB`；需具备入出站 `25/tcp` 端口与双向 PTR 解析的公网 IP |
+| **核心 + 本地 `bge-m3` 向量模型 Sidecar** | 4 核 | `8–15 GiB` | `40 GiB+` SSD | 本地运行 Hugging Face TEI INT8 量化模型（限额约 `3.5 GiB`），语义检索零外部调用 |
+
+### 两套存储卷完全兼容的 Docker Compose 方案
+
+两套编排文件共用相同的持久化命名卷（`mail-blobs`、`pg-data`、`valkey-data`），默认拉取经 Cosign 签名的官方多架构镜像（`ghcr.io/bryfo/bryfo:latest`，支持 `linux/amd64` 与 `linux/arm64`）：
+
+1. **清爽快速启动版（仓库根目录 `docker-compose.yml`）**：约 55 行，无需克隆完整代码仓即可直接用于命令行、1Panel、Portainer、Dockge 与家用/办公 NAS。
+2. **生产安全加固与扩展版（`deploy/docker-compose.yml`）**：默认启用只读根文件系统（`read_only: true`）、`cap_drop: [ALL]`、`no-new-privileges`、容器内存硬上限、JSON 日志轮转，并支持叠加 Stalwart 邮局（`deploy/docker-compose.mailserver.yml`）与本地向量引擎（`deploy/docker-compose.embedding.yml`）。详见 [生产安全加固与反向代理](/zh/docs/self-hosting/production-hardening)。
+
+---
+
+## 2. 初始管理员账号密码与注册机制说明（必读）
+
+<Callout title="无默认 admin/admin 弱口令 —— 首次启动前请设置 BOOTSTRAP_ADMIN_*" type="warn">
+出于安全基线要求，**Bryfo 不内置任何类似 `admin / admin` 的硬编码默认账号密码**；同时 `DEPLOYMENT_MODE=self_hosted` 默认开启**仅限邀请码注册**（`open_registration = false`）。
+
+如果在空数据库首次启动时没有在 `.env` 中填写 `BOOTSTRAP_ADMIN_EMAIL` 与 `BOOTSTRAP_ADMIN_PASSWORD`，打开 `/login` 会没有任何可登录账号，而打开 `/register` 会因缺少邀请码返回 `403 INVALID_INVITE`。
+</Callout>
+
+### `EnsureBootstrapAdmin` 的精确生效规则
+
+每次进程启动时，后端会按以下规则执行 `EnsureBootstrapAdmin`：
+
+- **仅在用户表完全为空时执行**：当且仅当 `SELECT COUNT(*) FROM users == 0` 时才会创建初始管理员；一旦数据库中已存在至少 1 名用户，后续重启会自动忽略 `BOOTSTRAP_ADMIN_*`，绝不会覆盖已有密码或重复建号。
+- **密码复杂度要求**：
+  - 长度须在 **`8` 至 `128` 个字符**之间（Unicode 字符数 `>= 8` 且 UTF-8 字节数 `<= 128`），使用 **Argon2id**（`t=3, m=64 MiB, p=2`）哈希落库。
+  - 显式禁止使用示例弱口令 `"ChangeMe123!"`（若填入该值，容器会在启动阶段直接报错拒绝启动）。
+- **角色与显示名**：`BOOTSTRAP_ADMIN_NAME` 不填时默认为 `"Admin"`；生成的账号默认赋予 `role = 'admin'` 且已标记邮箱验证通过（`email_verified_at = now()`）。
+- **首次登录后的清理**：登录成功并配置好两步验证后，你可以随时把 `.env` 中的 `BOOTSTRAP_ADMIN_PASSWORD` 删除。
+
+### 如果已经空库启动了容器但忘了设管理员密码怎么办？
+
+如果容器已经启动但数据库里还没有任何用户，**无需删库删卷**，只需两步即可补建：
+
+```bash
+# 1. 在 .env 中追加初始管理员邮箱与强密码
+cat <<'EOF' >> .env
+BOOTSTRAP_ADMIN_EMAIL=admin@example.com
+BOOTSTRAP_ADMIN_PASSWORD=ReplaceWithAStrongPassword!2026
+EOF
+
+# 2. 重新拉起 app 容器触发 EnsureBootstrapAdmin
+docker compose up -d app
+
+# 3. 查看日志确认输出 "bootstrapped initial admin user"
+docker compose logs --tail=30 app
+```
+
+---
+
+## 3. 下载配置并填写 `.env`（区分 HTTPS 反代与局域网 HTTP）
+
+新建目录并下载编排文件与环境变量模板：
 
 ```bash
 mkdir bryfo && cd bryfo
@@ -14,37 +76,103 @@ curl -fsSL https://raw.githubusercontent.com/bryfo/bryfo/main/.env.example -o .e
 chmod 600 .env
 ```
 
-在 `.env` 中填入 **4 个必填启动项**：
+使用 OpenSSL 生成数据库随机密码与主加密密钥环：
+
+```bash
+# 生成 POSTGRES_PASSWORD：
+openssl rand -hex 24
+
+# 生成 CREDENTIALS_ENCRYPTION_KEYS（请务必同步离线备份到 1Password / Bitwarden！）：
+echo "1:$(openssl rand -base64 32)"
+```
+
+<Callout title="APP_PUBLIC_URL 必须与浏览器实际访问地址完全一致" type="info">
+Bryfo 会根据 `APP_PUBLIC_URL` 自动控制两项核心安全机制：
+1. **`Secure` 会话 Cookie（`bryfo_session`）**：只要 `APP_PUBLIC_URL` 以 `https://` 开头，即自动开启 `Secure` 属性。若你在浏览器中用明文 `http://` 访问（除 `localhost` 外），浏览器会直接丢弃登录 Cookie，导致“登录接口返回成功却瞬间跳回登录页”。
+2. **CSRF 同源校验**：所有 `POST` / `PUT` / `PATCH` / `DELETE` 请求都会比对 `Origin` / `Referer` 与 `APP_PUBLIC_URL` 是否一致。
+
+因此，`APP_PUBLIC_URL` 的协议（`http`/`https`）、域名或局域网 IP、以及非标端口必须与浏览器地址栏完全匹配。
+</Callout>
+
+### 场景 A：公网域名 + Nginx / Caddy HTTPS 反向代理（生产推荐）
+
+反代监听 `443` 并将流量转发至本机回环 `127.0.0.1:8080`：
 
 ```dotenv
 DEPLOYMENT_MODE=self_hosted
 APP_PUBLIC_URL=https://mail.example.com
-POSTGRES_PASSWORD=<openssl rand -hex 24>
-CREDENTIALS_ENCRYPTION_KEYS=1:<openssl rand -base64 32>
+BRYFO_LISTEN_HOST=127.0.0.1
+BRYFO_HTTP_PORT=8080
+TRUSTED_PROXIES=127.0.0.1/32
+
+POSTGRES_PASSWORD=<填入 openssl rand -hex 24 输出>
+CREDENTIALS_ENCRYPTION_KEYS=1:<填入 openssl rand -base64 32 输出>
+
+BOOTSTRAP_ADMIN_EMAIL=admin@example.com
+BOOTSTRAP_ADMIN_PASSWORD=<填入 8-128 位高强度密码>
+BOOTSTRAP_ADMIN_NAME=Admin
 ```
 
-## 2. 启动并检查就绪探针
+### 场景 B：本机或内网 NAS / 1Panel 局域网 HTTP 直连（如 `http://192.0.2.10:8080`）
+
+在受信内网不挂 HTTPS 反代、直接通过局域网 IP + 端口访问时，需将监听地址改为 `0.0.0.0` 并保持 `APP_PUBLIC_URL` 为对应的 `http://` 地址：
+
+```dotenv
+DEPLOYMENT_MODE=self_hosted
+APP_PUBLIC_URL=http://192.0.2.10:8080
+BRYFO_LISTEN_HOST=0.0.0.0
+BRYFO_HTTP_PORT=8080
+
+POSTGRES_PASSWORD=<填入 openssl rand -hex 24 输出>
+CREDENTIALS_ENCRYPTION_KEYS=1:<填入 openssl rand -base64 32 输出>
+
+BOOTSTRAP_ADMIN_EMAIL=admin@example.com
+BOOTSTRAP_ADMIN_PASSWORD=<填入 8-128 位高强度密码>
+```
+
+---
+
+## 4. 启动服务并验证健康状态
 
 ```bash
 docker compose up -d
 curl -fsS http://127.0.0.1:8080/readyz
 ```
 
-<Callout title="避坑提醒：保持默认命名卷 mail-blobs 或为挂载目录赋权" type="warn">
-`bryfo` 容器默认以无特权用户 `USER bryfo` 运行。强烈建议保留默认的 Docker 命名卷 `mail-blobs:/data/blobs`。
+返回以下 JSON 代表 PostgreSQL 迁移与 Valkey 队列全部就绪：
 
-如果你将其改成了宿主机目录绑定挂载（如 `./blobs:/data/blobs`，默认属主为 `root`），未赋权时会出现拉不到邮件、报错 `permission denied`。只需执行一次即可修复：
+```json
+{"status":"ok","checks":{"postgres":"ok","valkey":"ok"}}
+```
+
+<Callout title="避坑提醒：保留默认命名卷 mail-blobs，或为宿主机挂载目录赋权" type="warn">
+`bryfo` 容器内部以非 root 用户 `USER bryfo` 运行。强烈建议保持默认的 Docker 命名卷 `mail-blobs:/data/blobs`。
+
+如果你在面板或自定义编排中改成了宿主机目录绑定挂载（如 `./blobs:/data/blobs`，Docker 默认以 `root:root` 创建），未赋权会导致本地写入邮件原文与附件报 `permission denied`（表现为邮箱绑定成功但拉不到邮件、发出的邮件一直留在草稿箱）。执行一次以下命令即可永久修复：
 ```bash
 docker compose exec -u 0 app chown -R bryfo:bryfo /data/blobs
 ```
 </Callout>
 
-## 核心启动环境变量说明
+---
 
-| 变量名 | 默认值 / 格式 | 用途 |
+## 5. 首次登录后的 5 分钟初始化清单
+
+1. **使用初始管理员登录**：在浏览器打开 `APP_PUBLIC_URL`，输入 `BOOTSTRAP_ADMIN_EMAIL` 与 `BOOTSTRAP_ADMIN_PASSWORD` 登录。
+2. **开启管理员 TOTP 两步验证（`设置 -> 安全`）**：使用验证器 App 扫描二维码验证 6 位动态码，并将生成的 **10 个一次性恢复码**妥善离线保存。开启后，在 `/admin` 修改敏感配置时可通过 6 位 TOTP 码获取 10 分钟有效的 `X-Bryfo-Step-Up` 提权令牌。
+3. **离线备份主密钥并清理明文启动口令**：确认将 `CREDENTIALS_ENCRYPTION_KEYS` 与 `POSTGRES_PASSWORD` 存入密码管理器（如 1Password / Bitwarden），此时可将 `.env` 中的 `BOOTSTRAP_ADMIN_PASSWORD` 删除。
+4. **发放团队邀请码（`/admin/security -> 邀请码`）**：点击创建邀请码（可设定可用次数与过期时间），发给家人或团队成员在 `/register` 注册账号（若在内网环境，也可配置 OIDC SSO 或开启开放注册）。
+5. **绑定你的第一个邮箱（左侧栏 `添加邮箱账号`）**：支持一键选择 `Gmail`、`Outlook`、`网易 163`、`QQ 邮箱`、`飞书`、`iCloud` 预设或自定义 IMAP/SMTP。各家邮箱授权码获取与排障详见 [连接邮箱、别名与历史邮件导入](/zh/docs/guides/connecting-mail)。
+
+---
+
+## 6. 首次部署常见问题速查
+
+| 现象 | 原因 | 解决办法 |
 | :--- | :--- | :--- |
-| `APP_PUBLIC_URL` | `https://mail.example.com` | 公网访问根地址（`https://` 自动启用 `COOKIE_SECURE`） |
-| `CREDENTIALS_ENCRYPTION_KEYS` | `1:<base64-32B>[,2:<base64-32B>]` | 多版本 AES-256-GCM 凭据加密密钥环（全零占位密钥启动即拒） |
-| `TRUSTED_PROXIES` | `127.0.0.1/32` | 允许透传 `X-Forwarded-For` / `X-Real-IP` 的反代网段 |
-| `DEPLOYMENT_MODE` | `self_hosted`（`self_hosted` \| `cloud`） | 单租户无限配额自托管模式 vs 多租户商业云模式 |
-| `BOOTSTRAP_ADMIN_EMAIL` / `PASSWORD` | 可选首次启动种子 | 首次启动自动创建初始管理员账号（拒绝弱口令 `ChangeMe123!`） |
+| 打开登录页不知道默认账号密码，点注册又提示需要邀请码 | 空库启动时未设置 `BOOTSTRAP_ADMIN_EMAIL` 与 `BOOTSTRAP_ADMIN_PASSWORD` | 将这两项写入 `.env` 后执行 `docker compose up -d app` |
+| 点登录接口返回 `200`，但页面立刻又跳回 `/login` | `.env` 中 `APP_PUBLIC_URL` 填了 `https://...`，实际却用 `http://IP:端口` 访问，浏览器丢弃了 `Secure` Cookie | 走 HTTPS 反代访问，或将 `APP_PUBLIC_URL` 改为实际的 `http://IP:端口` |
+| 登录或保存设置报 `403`（CSRF / Origin 校验失败） | 浏览器地址栏的域名/IP/端口与 `APP_PUBLIC_URL` 不一致（例如配了 `localhost:8080` 却访问 `192.0.2.10:8080`） | 将 `APP_PUBLIC_URL` 改为与浏览器地址栏完全一致后重启 `app` |
+| 容器反复重启，日志提示 `invalid CREDENTIALS_ENCRYPTION_KEYS` | 密钥未填、Base64 解码不足 32 字节或使用了全零占位符 | 用 `echo "1:$(openssl rand -base64 32)"` 生成填入 |
+| 163/QQ 邮箱发信成功但收不到信、且已发邮件留在草稿箱 | 将 `/data/blobs` 改为了 `root` 属主的宿主机挂载目录，导致写入失败 | 执行 `docker compose exec -u 0 app chown -R bryfo:bryfo /data/blobs` |
+| 挂了 Nginx/Caddy 后新邮件不实时弹出、AI 回复等全部生成完才一次显示 | 反代默认缓冲了 SSE 流式响应 | 对 `/api/v1/events` 与 `/api/v1/ai/conversations/*/messages` 关闭缓冲，详见 [生产安全加固与反向代理](/zh/docs/self-hosting/production-hardening) |

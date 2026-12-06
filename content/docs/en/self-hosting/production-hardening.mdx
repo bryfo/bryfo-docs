@@ -1,39 +1,231 @@
 ---
-title: Hardened Compose, Split Modes & Reverse Proxy
-description: Production container sandboxing, APP_MODE split topologies, and SSE-safe Nginx/Caddy templates.
+title: Production Hardening, Split Topologies & Reverse Proxy
+description: Hardened deploy/docker-compose.yml container sandboxing, APP_MODE=api|worker horizontal scaling, Nginx/Caddy/Cloudflare SSE templates, and local bge-m3 embedding sidecar.
 ---
 
-## Hardened Stack (`deploy/docker-compose.yml`)
+For public-facing deployments, multi-service servers, or multi-tenant `cloud` hosts, use [`deploy/docker-compose.yml`](https://github.com/bryfo/bryfo/blob/main/deploy/docker-compose.yml) instead of the root quick-start Compose file.
 
-For internet-facing deployments, [`deploy/docker-compose.yml`](https://github.com/bryfo/bryfo/blob/main/deploy/docker-compose.yml) enforces strict container isolation:
-- Non-root `USER bryfo`, `read_only: true` root filesystem (`tmpfs /tmp:size=128m`), `cap_drop: [ALL]`, and `no-new-privileges:true`.
-- Memory caps (`app: 1g`, `postgres: 1536m` + `shm_size: 256m`, `valkey: 512m` with `--maxmemory 384mb --maxmemory-policy noeviction`) and `10m × 3` JSON log rotation.
+---
 
-<Callout title="Never Change Valkey noeviction" type="warn">
-Changing Valkey's `--maxmemory-policy noeviction` to LRU/LFU will evict live Asynq tasks, rate-limit counters, Undo-Send tokens, and encrypted AI PII session maps.
+## 1. Hardened Container Defaults (`deploy/docker-compose.yml`)
+
+`deploy/docker-compose.yml` enforces strict defense-in-depth defaults across `app`, `postgres`, and `valkey`:
+
+- **Non-Root Runtime**: Multi-stage Alpine build (`CGO_ENABLED=0`) runs exclusively as unprivileged `USER bryfo`.
+- **Linux Capabilities & Read-Only Rootfs**:
+  - `cap_drop: [ALL]`
+  - `security_opt: [no-new-privileges:true]`
+  - `read_only: true` with bounded ephemeral `tmpfs: [/tmp:size=128m,mode=1777]`
+- **Memory Caps & Log Rotation**:
+  - `app`: `1g` (`BRYFO_APP_MEM_LIMIT`)
+  - `postgres` (`pgvector/pgvector:pg17`): `1536m` (`BRYFO_PG_MEM_LIMIT`) + `shm_size: 256m` for `pgvector` HNSW index builds
+  - `valkey` (`valkey/valkey:8-alpine`): `512m` (`BRYFO_VALKEY_MEM_LIMIT`) with `--maxmemory 384mb --maxmemory-policy noeviction`
+  - Docker `json-file` log rotation capped at `10m` × `3` files per service
+- **Zero-Drop Graceful Shutdown (`stop_grace_period: 30s`)**:
+  On `SIGTERM`/`SIGINT`, `bryfo` immediately flips `GET /readyz` to `503 shutting_down` so load balancers drain traffic, closes live SSE streams (`sseHub.Shutdown()`), drains in-flight HTTP requests (`15s` timeout), cleanly terminates IMAP `IDLE` sockets (`idleMgr.StopAll()`), and drains Asynq background workers (`worker.Shutdown()`).
+
+<Callout title="Never Change Valkey's noeviction Policy to LRU/LFU" type="warn">
+Valkey stores Asynq background job queues, undo-send cancellation tokens (`undo_send:*`), rate-limit counters, and AES-256-GCM encrypted PII surrogate maps (`privacy:sess:*`). Switching `--maxmemory-policy` away from `noeviction` would silently drop queued outgoing mail or corrupt active AI redaction maps under memory pressure.
 </Callout>
 
-## Process Topologies (`APP_MODE`)
+---
 
-- `APP_MODE=all` *(default)*: Runs HTTP API, `/api/v1/events` SSE hub, `/mcp`, IMAP `IDLE` manager, and Asynq worker in one process.
-- `APP_MODE=api`: Stateless HTTP/SSE/MCP frontend tier behind an L7 load balancer.
-- `APP_MODE=worker`: Dedicated Asynq consumer (`critical:6`, `default:3`, `low:1`), 6-hour GC cron, and internal `/healthz` + `/metrics` listener (`WORKER_METRICS_ADDR`).
+## 2. Process Topologies (`APP_MODE`) & Controlled Migrations
 
-## Reverse Proxy & SSE Configuration
+### Single-Node vs. Split `api` + `worker` Deployment
 
-Bryfo binds to loopback (`127.0.0.1:8080`). Terminate TLS in Caddy or Nginx and **disable response buffering** on `/api/v1/events` and `/api/v1/ai/conversations/*/messages`:
+The single `/usr/local/bin/bryfo` binary runs in three selectable topologies via `APP_MODE`:
+
+| `APP_MODE` | Active Subsystems | When to Use |
+| :--- | :--- | :--- |
+| `all` *(default)* | HTTP API, SPA static assets, SSE Hub, `/mcp`, IMAP `IDLE` manager, Asynq consumer (`critical:6, default:3, low:1`), and 6-hour GC cron | Single VPS / self-hosted servers up to thousands of mailboxes |
+| `api` | Stateless HTTP API, SPA, SSE Hub (Valkey pub/sub backed), and `/mcp` | Horizontal L7 API scaling behind Nginx/HAProxy/Traefik |
+| `worker` | Asynq workers, IMAP `IDLE` manager, 6h blob GC cron, plus internal health/metrics server on `WORKER_METRICS_ADDR` (defaults to `LISTEN_ADDR`) | Dedicated background sync, AI classification, and vector indexing nodes |
+
+Example split `api` + `worker` override (`docker-compose.split.yml`):
+
+```yaml
+services:
+  app:
+    environment:
+      APP_MODE: api
+      AUTO_MIGRATE: "false"
+
+  worker:
+    image: ${BRYFO_IMAGE:-ghcr.io/bryfo/bryfo:latest}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - .env
+    environment:
+      APP_MODE: worker
+      AUTO_MIGRATE: "false"
+      WORKER_CONCURRENCY: "8"
+      WORKER_METRICS_ADDR: ":8081"
+    volumes:
+      - mail-blobs:/data/blobs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+```
+
+### Manual CLI Database Migrations (`0001`–`0019`)
+
+When `AUTO_MIGRATE=false` in multi-replica rollouts, run migrations explicitly as a pre-deploy step. Migrations acquire PostgreSQL advisory lock `7418529630147` and verify SHA-256 `schema_migrations.checksum` digests:
+
+```bash
+# Check applied versions and SHA-256 checksums
+docker compose -f deploy/docker-compose.yml exec app /usr/local/bin/bryfo migrate --status
+
+# Preview pending SQL migrations without modifying schema
+docker compose -f deploy/docker-compose.yml exec app /usr/local/bin/bryfo migrate --dry-run
+
+# Apply pending migrations safely under pg_advisory_lock
+docker compose -f deploy/docker-compose.yml exec app /usr/local/bin/bryfo migrate
+```
+
+---
+
+## 3. Reverse Proxy Configuration (TLS, SSE & Trusted Headers)
+
+Bind Bryfo to loopback (`BRYFO_LISTEN_HOST=127.0.0.1`, `BRYFO_HTTP_PORT=18090` or `8080`) and configure three mandatory rules in your reverse proxy:
+
+1. **Allow `260 MiB` Request Bodies**: Multipart `.eml`/`.mbox`/`.zip` imports (`POST /api/v1/account/import`) accept up to `256 MiB`.
+2. **Disable Buffering on Both SSE Endpoints**: `/api/v1/events` (real-time workspace push) and `/api/v1/ai/conversations/<id>/messages` (streaming AI token & tool loop) require unbuffered streaming and long read timeouts (`3600s`).
+3. **Match `TRUSTED_PROXIES`**: Bryfo ignores `X-Forwarded-For`, `X-Real-IP`, and `X-Forwarded-Proto` unless the immediate TCP peer matches `TRUSTED_PROXIES` (e.g. `127.0.0.1/32` for host Nginx/Caddy, or your Docker ingress subnet `172.18.0.0/16` for containerized proxies).
+
+### Nginx Complete Production Example
 
 ```nginx
-location ~ ^/api/v1/(events|ai/conversations/[^/]+/messages)$ {
-    proxy_pass http://127.0.0.1:8080;
-    proxy_http_version 1.1;
-    proxy_set_header Connection "";
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_buffering off;
-    proxy_cache off;
-    proxy_read_timeout 3600s;
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name mail.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/mail.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/mail.example.com/privkey.pem;
+
+    # Required for 256 MiB /api/v1/account/import MBOX/ZIP archives
+    client_max_body_size 260m;
+
+    # Block public internet access to Prometheus /metrics
+    location = /metrics {
+        allow 127.0.0.1;
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        deny all;
+        proxy_pass http://127.0.0.1:18090;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Optional (Recommended for multi-tenant cloud): restrict /admin to VPN / Tailscale CIDRs
+    # location ^~ /admin {
+    #     allow 100.64.0.0/10;
+    #     deny all;
+    #     proxy_pass http://127.0.0.1:18090;
+    #     proxy_set_header Host $host;
+    #     proxy_set_header X-Real-IP $remote_addr;
+    #     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    #     proxy_set_header X-Forwarded-Proto $scheme;
+    # }
+
+    # Real-time SSE (/api/v1/events) and streaming AI chat: disable proxy buffering!
+    location ~ ^/api/v1/(events|ai/conversations/[^/]+/messages)$ {
+        proxy_pass http://127.0.0.1:18090;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_buffering off;
+        proxy_cache off;
+        chunked_transfer_encoding on;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        add_header X-Accel-Buffering no;
+    }
+
+    # Web PWA, REST /api/v1/*, and Streamable HTTP /mcp
+    location / {
+        proxy_pass http://127.0.0.1:18090;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+    }
 }
 ```
+
+### Caddy Complete Production Example (`Caddyfile`)
+
+```text title="Caddyfile"
+mail.example.com {
+    request_body {
+        max_size 260MB
+    }
+
+    @metrics_public {
+        path /metrics
+        not remote_ip private_ranges
+    }
+    respond @metrics_public 403
+
+    @sse {
+        path /api/v1/events /api/v1/ai/conversations/*/messages
+    }
+    reverse_proxy @sse 127.0.0.1:18090 {
+        flush_interval -1
+        transport http {
+            read_timeout 1h
+            write_timeout 1h
+        }
+    }
+
+    reverse_proxy 127.0.0.1:18090
+}
+```
+
+### Cloudflare Proxy / Cloudflare Tunnel Notes
+
+- **SSE Streaming**: Cloudflare honors Bryfo's `Content-Type: text/event-stream` + `Cache-Control: no-cache` headers automatically, provided you do **not** attach custom Cache Everything rules to `/api/*`.
+- **Upload Limits**: Cloudflare Free/Pro plans cap single HTTP request bodies at `100 MiB`; if importing `.mbox` archives between `100–256 MiB`, split the archive or connect directly to your origin reverse proxy.
+- **`cloudflared` Tunnel**: Point the tunnel service directly to `http://127.0.0.1:18090` and set `TRUSTED_PROXIES=127.0.0.1/32` so `X-Forwarded-For` from `cloudflared` is trusted.
+
+---
+
+## 4. Optional Local `bge-m3` Embedding Sidecar (Zero External Vectors)
+
+To run hybrid semantic search (`pgvector` HNSW) with **zero email chunks leaving your server**, enable the official Hugging Face Text Embeddings Inference (TEI, Rust + ONNX Runtime INT8) sidecar (`Xenova/bge-m3`, `568 MB` download, `1024` dimensions, multilingual `en`/`zh`):
+
+```bash
+# 1. Download quantized INT8 bge-m3 ONNX weights into ./embedding-models/bge-m3-int8
+./deploy/embedding-bootstrap.sh
+
+# 2. Launch hardened stack + isolated embedding sidecar
+docker compose \
+  -f deploy/docker-compose.yml \
+  -f deploy/docker-compose.embedding.yml \
+  up -d
+```
+
+- **Network Isolation**: `embedding` attaches solely to the private `embedding-internal` bridge network shared with `app` — zero host ports are exposed publicly, and `postgres`/`valkey` remain unreachable from the inference container.
+- **Bind in `/admin/ai`**:
+  - **Embedding Base URL**: `http://embedding:8080/v1`
+  - **Embedding Model**: `bge-m3`
+  - **Embedding API Key**: `local-bge-m3` (any non-empty string)
+  - Click **Save**, then click **Trigger Reindex** to build the `1024`-dim `pgvector` HNSW index.

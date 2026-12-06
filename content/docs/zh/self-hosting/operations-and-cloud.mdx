@@ -1,40 +1,183 @@
 ---
-title: 生产运维、加密备份、密钥轮换与云模式
-description: 无停机密钥重加密、age 加密备份与异机演练、Prometheus/Grafana 监控及商业云运维规范。
+title: 日常运维、加密备份、密钥轮换与商业云模式
+description: 无缝滚动升级与回滚、age 加密备份与异机灾备演练、6 步无停机密钥轮换、Prometheus/Grafana 告警、唯一管理员锁死应急救援及商业云支付运维。
 ---
 
-## 无停机密钥轮换（`bryfo rotate-keys`）
+本手册汇总自托管（`DEPLOYMENT_MODE=self_hosted`）与多租户商业云（`DEPLOYMENT_MODE=cloud`）上线后的日常运维标准流程（SOP）。
 
-第三方敏感凭据（`mail_accounts`、`system_settings`、`users.totp_secret_enc`、`privacy_alias_configs`、`user_ai_configs` 及 Valkey `privacy:sess:*`）均带密钥版本号加密：
+---
 
-1. 在 `.env` 将新密钥前置为版本 `2` 并保留旧版本 `1`：
-   `CREDENTIALS_ENCRYPTION_KEYS=2:<new-base64-32B>,1:<old-base64-32B>`
-2. 重建 `app` 容器后先跑 `--dry-run` 预检，再执行在线重加密：
-   ```bash
-   docker compose exec app /usr/local/bin/bryfo rotate-keys --dry-run
-   docker compose exec app /usr/local/bin/bryfo rotate-keys
-   ```
+## 1. 滚动升级与故障回滚
 
-## `age` 加密备份与灾难恢复演练
-
-`scripts/backup.sh` 与 `scripts/restore.sh` 生成带 `SHA256SUMS` 校验和的 `format_version: 2` 归档（含 PostgreSQL 自定义转储、本地 Blob 归档或 `rclone` S3 镜像，支持 `age` 公钥加密）：
+### 使用官方 GHCR 镜像平滑升级（推荐）
 
 ```bash
-# 生成加密快照
+# 1. 升级前务必执行一次完整快照备份
 ./scripts/backup.sh
 
-# 无损预检归档完整性与恢复清单
-./scripts/restore.sh --dry-run ./backups/bryfo-backup-20261206T020000Z
+# 2. 拉取目标版本镜像（生产环境建议在 .env 中锁定具体版本号如 v0.2.0）
+cd deploy
+docker compose pull app
 
-# 执行恢复并清空陈旧 Valkey 锁与会话状态
-./scripts/restore.sh --flush-valkey ./backups/bryfo-backup-20261206T020000Z
+# 3. 重建 app 容器（自动加互斥锁执行 SQL 迁移 0001..0019 并校验 SHA-256 摘要）
+docker compose up -d app
+
+# 4. 验证存活与就绪探针（若修改了 BRYFO_HTTP_PORT 请替换 8080）
+docker compose ps
+docker compose logs --tail=50 app
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/readyz
 ```
 
-<Callout title="务必异地离线保管 CREDENTIALS_ENCRYPTION_KEYS" type="warn">
-数据库备份中保存的是密文。请将 `CREDENTIALS_ENCRYPTION_KEYS` 与 `AGE_KEY_FILE` 独立保存在 1Password 等密码库中——丢失主密钥将无法解密已备份的邮箱与网关凭据。
-</Callout>
+### 版本回滚流程
 
-## 监控告警与商业云模式（`DEPLOYMENT_MODE=cloud`）
+1. **纯应用层回滚**（仅增量兼容迁移、无破坏性结构变更）：将 `.env` 中的 `BRYFO_IMAGE` 改回上一稳定 Tag 并执行 `docker compose up -d app`。
+2. **数据库与存储完整时间点回滚**：
+   ```bash
+   ./scripts/restore.sh --dry-run ./backups/bryfo-backup-<TIMESTAMP>
+   ./scripts/restore.sh ./backups/bryfo-backup-<TIMESTAMP> --flush-valkey
+   ```
 
-- **Prometheus 与 Grafana**：通过 `Authorization: Bearer <METRICS_TOKEN>` 抓取 `GET /metrics`，直接导入 `deploy/monitoring/alerts.yml`（14 条告警规则）与 `deploy/monitoring/grafana-dashboard.json`。
-- **商业云模式要点**：严格仅信任异步签名回调（`/api/v1/webhooks/stripe`、`/api/v1/payments/callback/{provider}`）入账，采用整数分/美分双币种定价与先扣限时桶后扣永久池的双池账本，生产环境建议在反代层为 `/admin*` 叠加 VPN / Cloudflare Access / IP 白名单隔离。
+---
+
+## 2. 加密备份与异机灾难恢复演练
+
+Bryfo 包含**三项不可丢失的有状态核心资产**：
+1. **PostgreSQL 数据库**（`postgres.dump` —— 用户、邮件索引、`pgvector` 向量、加密凭据、账本与系统设置）。
+2. **对象存储数据**（`mail-blobs` 卷或 S3 存储桶 —— SHA-256 去重 `.eml` 原文与附件；启用自建邮局时还自动包含 `stalwart-etc` 与 `stalwart-data`）。
+3. **`.env` 中的主加密密钥 `CREDENTIALS_ENCRYPTION_KEYS`** —— 出于密钥与密文分离原则，`scripts/backup.sh` **默认不会把 `.env` 打包进备份目录**，请务必将其独立保存在 1Password、Bitwarden 或 KeePassXC 中。
+
+### 手动备份与每日定时 Cron
+
+```bash
+# 默认备份至 ./backups 并保留最近 7 份快照
+./scripts/backup.sh
+
+# 指定异地挂载盘、保留 14 份并使用 age 公钥加密产物
+./scripts/backup.sh --output-dir /mnt/backup/bryfo --keep 14 --age-recipient age1example...
+```
+
+每日凌晨 `03:15` 自动备份示例（`crontab -e`）：
+
+```bash title="crontab"
+15 3 * * * cd /srv/bryfo && ./scripts/backup.sh --output-dir /mnt/backup/bryfo --keep 14 >> /var/log/bryfo-backup.log 2>&1
+```
+
+每次运行会生成 `bryfo-backup-YYYYMMDDTHHMMSSZ/` 目录，内含 `postgres.dump`（`.age`）、`mail-blobs.tar.gz` / `s3-blobs.tar.gz`（`.age`）、`metadata.json`（`format_version: 2`）以及自动校验的 `SHA256SUMS`。
+
+### 异机恢复与季度灾备演练
+
+```bash
+# 1. 在目标机器创建 deploy/.env，填入备份当时的同一串 CREDENTIALS_ENCRYPTION_KEYS！
+cp deploy/.env.example deploy/.env && chmod 600 deploy/.env
+
+# 2. 先启动数据库与缓存
+docker compose -f deploy/docker-compose.yml up -d postgres valkey
+
+# 3. 无损预检（校验 SHA256SUMS、PGDMP 魔数头与归档清单）
+./scripts/restore.sh --dry-run /mnt/backup/bryfo/bryfo-backup-20261125T031500Z
+
+# 4. 正式恢复数据并清空旧 Valkey 会话/分布式锁
+./scripts/restore.sh /mnt/backup/bryfo/bryfo-backup-20261125T031500Z --flush-valkey
+```
+
+---
+
+## 3. 无停机主加密密钥轮换（`bryfo rotate-keys`）
+
+`CREDENTIALS_ENCRYPTION_KEYS` 原生支持多版本逗号分隔密钥环（`1:<旧密钥>,2:<新密钥>`）：新写入数据自动使用**最高版本号**加密，历史密文根据各自记录的 `key_version` 无缝解密。
+
+按以下 6 步即可在线完成 `v1 -> v2` 轮换：
+
+1. **先做完整备份**：`./scripts/backup.sh`
+2. **生成 `2` 号新密钥**：
+   ```bash
+   echo "2:$(openssl rand -base64 32)"
+   ```
+3. **双密钥并存上线**：编辑 `.env` **保留 `1:...` 并在末尾追加 `,2:...`**，重启 `app`：
+   ```dotenv
+   CREDENTIALS_ENCRYPTION_KEYS=1:<旧Base64密钥>,2:<新Base64密钥>
+   ```
+   ```bash
+   docker compose -f deploy/docker-compose.yml up -d app
+   ```
+4. **预演并执行全库重加密**（自动覆盖 **5 张 PostgreSQL 表** `mail_accounts`、`system_settings`、`users.totp_secret_enc`、`privacy_alias_configs`、`user_ai_configs` 以及 **Valkey 在线会话键** `privacy:sess:*` 与 `totp:pending:*`）：
+   ```bash
+   docker compose -f deploy/docker-compose.yml exec app /usr/local/bin/bryfo rotate-keys --dry-run
+   docker compose -f deploy/docker-compose.yml exec app /usr/local/bin/bryfo rotate-keys
+   ```
+5. **退役旧密钥**：在网页端验证邮箱同步、AI 对话与 TOTP 登录均正常后，从 `.env` 中删掉 `1:<旧Base64密钥>,`，仅保留 `2:...` 并执行 `docker compose -f deploy/docker-compose.yml up -d app`。
+6. **同步更新离线密码库**（在旧备份归档过期前建议归档保留 `v1` 密钥记录）。
+
+---
+
+## 4. Prometheus 指标采集、14 条预置告警与 Grafana 看板
+
+`GET /metrics` 支持通过 `Authorization: Bearer <METRICS_TOKEN>` 或管理员登录态访问。可直接导入仓库内的 [`deploy/monitoring/alerts.yml`](https://github.com/bryfo/bryfo/blob/main/deploy/monitoring/alerts.yml)（共 14 条告警规则）与 [`deploy/monitoring/grafana-dashboard.json`](https://github.com/bryfo/bryfo/blob/main/deploy/monitoring/grafana-dashboard.json)（`uid: bryfo-ops-overview`）：
+
+```yaml
+scrape_configs:
+  - job_name: "bryfo"
+    metrics_path: "/metrics"
+    scrape_interval: 30s
+    authorization:
+      type: Bearer
+      credentials: "<METRICS_TOKEN>"
+    static_configs:
+      - targets: ["127.0.0.1:8080"]
+```
+
+核心巡检告警阈值：
+- `bryfo_db_up == 0` 或 `bryfo_valkey_up == 0`：数据库或缓存断连
+- `bryfo_valkey_memory_usage_ratio > 0.80`：Valkey 内存占用超 `80%`，需排查堆积队列或上调内存上限
+- `bryfo_asynq_queue_tasks{state="archived"} > 0`：存在重试耗尽的死信任务，前往 `/admin/infra` 查看原因并重试/清理
+- `bryfo_mail_accounts_with_errors > 0`：邮箱授权码失效或上游邮局限流拦截
+- `bryfo_blob_fs_available_bytes / bryfo_blob_fs_total_bytes < 0.15`：本地存储卷剩余空间低于 `15%`
+
+---
+
+## 5. 常见故障排查与唯一管理员锁死应急救援
+
+### Valkey 报 `OOM command not allowed`（触达 `maxmemory` 上限）
+
+```bash
+docker compose -f deploy/docker-compose.yml exec valkey valkey-cli INFO memory
+docker compose -f deploy/docker-compose.yml exec valkey valkey-cli --bigkeys
+docker compose -f deploy/docker-compose.yml exec valkey valkey-cli BGREWRITEAOF
+```
+
+前往 `/admin/infra` 清理死信队列，或按比例同步调大 `BRYFO_VALKEY_MEM_LIMIT` 与 `--maxmemory`（建议 `--maxmemory` 保持在容器内存限额的 `70%–75%`）。
+
+### PostgreSQL 重建大维度 HNSW 向量索引报 `could not resize shared memory segment`
+
+将 `deploy/docker-compose.yml` 中 `postgres` 的 `shm_size` 从默认 `256m` 调高至 `512m` 后重建容器。
+
+### 唯一管理员丢失 2FA 验证器或忘记密码的 SSH 命令行救援
+
+如果你是实例上的**唯一管理员**，不慎丢失了手机验证器且未保存 10 个一次性恢复码（或忘记密码且未配系统发信 SMTP），可通过宿主机 SSH 执行数据库应急恢复：
+
+- **应急解除指定管理员的 TOTP 两步验证**：
+  ```bash
+  docker compose exec postgres psql -U bryfo -d bryfo -c "
+    UPDATE users
+    SET totp_enabled = FALSE, totp_secret_enc = NULL, totp_recovery_hashes = NULL
+    WHERE email = 'admin@example.com';
+  "
+  ```
+  执行后立即使用原密码登录，并在 `设置 -> 安全` 中重新绑定 2FA。
+- **唯一管理员忘记密码救援**：若有第二位管理员，可直接由对方在 `/admin/users` 执行 **重置密码**；若全库仅你一人且尚未配置找回密码 SMTP，可在宿主机通过 `psql` 临时创建一个新账号或将另一已知密码账号提权为 `role = 'admin'`（`UPDATE users SET role = 'admin' WHERE email = '...';`），登录后在 `/admin/users` 重置原管理员密码。
+
+---
+
+## 6. 多租户商业云运维要点（`DEPLOYMENT_MODE=cloud`）
+
+当开启 `DEPLOYMENT_MODE=cloud`（或 `BILLING_ENABLED=true`）时：
+
+1. **四大支付网关异步回调地址**（均豁免 CSRF，强制执行加密验签、订单金额/币种精确校验、`SELECT ... FOR UPDATE` 行锁与 `idempotency_key` 幂等入账）：
+   - **Stripe（`USD` 美元）**：`POST https://mail.example.com/api/v1/webhooks/stripe`
+   - **支付宝官方 RSA2（`CNY` 人民币）**：`POST https://mail.example.com/api/v1/payments/callback/alipay`
+   - **微信支付 V3（`CNY` 人民币）**：`POST https://mail.example.com/api/v1/payments/callback/wxpay`（须在 `/admin/orders` 配置微信平台证书映射，缺证默认拒绝）
+   - **易支付 EPay（`CNY` 人民币）**：`GET/POST https://mail.example.com/api/v1/payments/callback/epay`
+2. **订单退款双步操作铁律（`POST /api/v1/admin/orders/{order_no}/refund`）**：
+   - 在 `/admin/orders` 执行 **订单退款**（需 Step-Up 验证）仅原子扣回本地 `credit_ledger` / `credit_buckets` 积分并从 `prev_plan_snapshot` 回滚订阅前套餐状态（若用户已消耗部分积分返回 `409 REFUND_INSUFFICIENT_CREDITS`，勾选强制退款可将余额归零完成回滚）。
+   - **系统绝不会自动调用上游支付渠道退款接口** —— 完成本地账本回滚后，请务必前往 Stripe / 支付宝 / 微信商户后台完成实际资金原路退回（及取消 Stripe 周期订阅）。

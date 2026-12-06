@@ -1,31 +1,75 @@
 ---
-title: Calm Triage, The Feed & AI Briefs
-description: Keep your primary Inbox quiet with Screener, newsletter magazine view, twice-daily AI briefs, and follow-up reminders.
+title: Calm Inbox — Screener, The Feed, AI Briefs & Follow-Ups
+description: Keep your primary Inbox quiet with first-time sender screening, magazine-style newsletter reading, twice-daily AI briefs, Awaiting Reply timers, Undo Send, rules, and iCal RSVP.
 ---
 
-Bryfo separates urgent human correspondence from automated newsletters, cold outreach, and background notifications.
+Most inboxes fail because human conversations, SaaS newsletters, automated receipts, and cold outreach all land in one chronological pile. Bryfo separates them into dedicated, calm workflows.
 
-## First-Time Sender `Screener`
+---
 
-When enabled in the **Screener** folder, messages from unknown external senders (absent from your prior `Sent` recipients, trusted senders, and allowlist) pause outside `Inbox`:
-- Suppresses Web Push alerts and skips automatic AI token spend until you decide.
-- Click **Allow** or **Block** for either the exact address (`alice@example.com`) or the entire domain (`@example.com`).
+## 1. First-Time Sender `Screener`
 
-## `The Feed` (Newsletter Magazine Stream)
+Turn on **Screener** from the left sidebar (`Screener`) or `Settings` (`PUT /api/v1/screener/settings`) to put a gatekeeper in front of your `Inbox`:
 
-Approved newsletters and mailing lists (`List-Unsubscribe` headers or AI `newsletters` classification) flow into **The Feed**:
-- Continuous magazine-style reading view rendered inside CSP-sandboxed auto-resizing frames (`<iframe sandbox="allow-same-origin">`) with rewritten `cid:` inline images.
-- Filter by unread status, archive issues inline, or trigger one-click **RFC 8058 Unsubscribe**.
+- **Who Bypasses Screener Automatically**:
+  1. Anyone you have previously emailed (`Sent` recipients).
+  2. Addresses or domains in your **Trusted Senders** list (`/api/v1/privacy/trusted-senders`).
+  3. Addresses (`alice@example.com`) or `@domains` (`@example.com`) previously approved in `screener_senders`.
+- **Zero Interruption While Pending**: Messages from unknown external senders enter `screener_status = 'pending'`. While pending, Bryfo **suppresses Web Push notifications** and **skips automatic background AI classification** so cold spam never wakes your phone or burns AI credits.
+- **One-Click Decision (`Allow` or `Block`)**:
+  - Choose whether to decide on the **exact email address** (`sales@vendor.example`) or the **entire domain** (`@vendor.example`).
+  - **Allow**: Immediately moves pending threads into `Inbox` (or `The Feed` for newsletters) and lets future messages through.
+  - **Block**: Moves pending and future messages straight out of sight; review or delete saved rules anytime inside **Screener -> Saved Rules**.
 
-## Twice-Daily & On-Demand `AI Briefs`
+---
 
-Enable **AI Briefs** in **Settings → My AI**:
-- Synthesizes **Morning (`08:00–09:00`)** and **Evening (`18:00–19:00`)** summaries in your local timezone (or click **Generate Brief** on demand).
-- Splits threads into **Needs Action** vs. **Updates & Reads** under mandatory PII redaction, with a **One-Click Archive Low-Priority** button that syncs straight back to upstream IMAP.
+## 2. `The Feed` (Distraction-Free Newsletter Stream)
 
-## Follow-Ups, Snooze, Undo Send & Bulk Unsubscribe
+Instead of letting Substack issues, engineering digests, and product updates clutter your action list, open **`The Feed`** (`GET /api/v1/feed`):
 
-- **`Awaiting Reply` Reminders**: Attach a `1d`, `3d`, or `7d` reminder when sending mail or viewing a thread. External replies clear the timer automatically; unanswered threads resurface at the top of `Inbox` when due.
-- **Undo Send (`<= 60s`) & Scheduled Send**: Outbound mail waits in a cancellable delivery queue (`8s` by default) before SMTP transmission, or schedules for an exact future timestamp.
-- **Subscription Audit (`⌘K` → Subscriptions)**: Inspect mailing lists by volume and read rate, then batch-unsubscribe (`<= 20` senders concurrently via `netguard`) and archive historical issues in one step.
-- **Private Thread Notes & iCal RSVP**: Attach local-only notes to any thread (never transmitted over SMTP) and reply `Accept` / `Tentative` / `Decline` to `.ics` invitations (`METHOD:REPLY`).
+- **Automatic Inclusion**: Surfaces messages with an RFC 2369 / RFC 8058 `List-Unsubscribe` header or classified under `ai_category = 'newsletters'` (excluding `Trash`, `Spam`, `Drafts`, and `Sent`).
+- **Sandboxed Magazine Reader**: Renders each issue full-width inside a script-disabled CSP frame with automatically rewritten `cid:` inline images, `Unread Only` and per-account scope toggles, inline **Archive**, and one-click **Unsubscribe**.
+
+---
+
+## 3. `AI Briefs` (Morning, Evening & On-Demand Digests)
+
+Enable **AI Briefs** in **Settings -> My AI** (`digest_enabled = true`) to get structured situational awareness without reading every thread line by line:
+
+- **Schedule**: Automatically generated twice daily in your local timezone (`X-Bryfo-Timezone`) during the **Morning (`08:00–09:00`)** and **Evening (`18:00–19:00`)** windows, plus an **On-Demand (`Generate Brief`)** button inside the **AI Briefs** view (`POST /api/v1/ai/digests/generate`).
+- **PII-Redacted Synthesis**: Every subject and snippet passes through Bryfo's bidirectional PII engine before reaching the model and is unmasked locally upon storage.
+- **Actionable vs. Low-Priority Split**: Threads are grouped into **Needs Action** (`action_needed = true`) and **Updates & Reads** (`action_needed = false`). Click **Archive Low-Priority** (`POST /api/v1/ai/digests/{id}/archive-low-priority`) to archive all non-actionable threads in one batch — synced back to upstream IMAP automatically.
+
+---
+
+## 4. `Awaiting Reply`, Snooze, Undo Send & Scheduled Send
+
+### No-Reply Follow-Up Reminders (`Awaiting Reply`)
+- When sending an important email (or from any existing thread header via `POST /api/v1/threads/{id}/followup`), pick a **`1d`**, **`3d`**, **`7d`**, or custom follow-up timer.
+- **Auto-Cancel on Reply**: If an external participant replies before the timer expires, Bryfo clears `followup_at` automatically so you are never nagged unnecessarily.
+- **Inbox Bump on Expiry**: If nobody replies by the deadline, `TaskFollowupWakeup` bumps the thread back to the top of `Inbox` with an overdue follow-up badge.
+
+### Snooze (`POST /api/v1/threads/{id}/snooze`)
+- Temporarily hide threads from `Inbox` until **Later Today**, **Tomorrow Morning**, **Next Week**, or an exact date/time; snoozed threads stay accessible under **Snoozed** and resurface at the top of `Inbox` on schedule.
+
+### Cancellable Undo Send (`0–60s`) & Future Scheduled Send
+- **Undo Send**: Each account configures an `undo_seconds` window (`8s` default, configurable `0–60s`). Clicking **Send** stages a short-lived `undo_send:<token>` in Valkey before touching SMTP; clicking **Undo** in the toast (`POST /api/v1/send/cancel/{token}`) aborts delivery and reopens your draft.
+- **Scheduled Send**: Pick an exact future delivery timestamp in the composer (`scheduled_at`). View or cancel pending scheduled messages anytime in **Scheduled** (`POST /api/v1/messages/{id}/cancel-schedule`).
+
+---
+
+## 5. Subscription Audit & Bulk RFC 8058 Unsubscribe
+
+Open **Command Palette (`Cmd/Ctrl + K`) -> Subscriptions** (`GET /api/v1/subscriptions`) to audit every mailing list in your mailbox:
+
+- Sorted by message volume and your historical **read rate** so you can spot noisy lists you never open.
+- Select up to **`20` senders at once** and click **Bulk Unsubscribe** (`POST /api/v1/subscriptions/bulk-unsubscribe`): Bryfo dispatches bounded (`3` concurrent, `5s` timeout) RFC 8058 One-Click unsubscribes through `netguard` and optionally archives all past threads from those senders in a single step.
+
+---
+
+## 6. Mail Rules, Templates, Private Notes & Calendar RSVP
+
+- **Deterministic & Plain-English Mail Rules (`Settings -> Rules`)**: Build server-side conditions (`from`, `to`, `subject`, `body`, `has_attachment`) paired with actions (`apply_label`, `move_folder`, `archive`, `mark_read`, `star`, `trash`), **or** type a plain-English instruction like *"Archive automated GitHub notifications and apply label CI"* (`POST /api/v1/ai/rules/generate`) to preview and save a deterministic rule.
+- **Reusable Templates (`Settings -> Templates`)**: Insert saved response snippets directly from the composer toolbar.
+- **Private Thread Notes**: Attach yellow internal context notes (`POST /api/v1/threads/{id}/notes`) to any email thread — stored exclusively in Bryfo's database and **never transmitted over SMTP or visible to email recipients**.
+- **Inline Calendar RSVP**: `.ics` (`text/calendar`) invitations render an interactive event card (title, organizer, timezone-adjusted start/end, location, attendees) with one-click **Accept**, **Tentative**, and **Decline** (`METHOD:REPLY`).

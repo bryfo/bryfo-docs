@@ -1,19 +1,59 @@
 ---
-title: 系统分层拓扑、存储去重与混合检索
-description: Go 单二进制分层边界、有界 IMAP 流式拉取、SHA-256 内容寻址去重与 RRF 混合搜索架构。
+title: 系统拓扑、进程角色与核心数据流
+description: 深入解析 Bryfo 单二进制 Go 1.26 模块分层、有界流式 IMAP 同步、RFC 2046 发信管线、SHA-256 两阶段墓碑 GC 与自适应 HNSW 混合检索。
 ---
 
-## 前后端分层与代码物理隔离
+Bryfo 采用 **Go 1.26 单文件二进制（`backend/cmd/bryfo`）** 内嵌 **React 19 + HeroUI v3 PWA（`web/`）** 的紧凑架构，底层依托 **PostgreSQL 17（`pgvector` + `pg_trgm`）**、**Valkey 8（`Asynq`）** 与基于内容寻址的本地或 S3 对象存储。
 
-- **Go 单文件后端（`backend/cmd/bryfo`）**：`internal/api/` 仅负责路由鉴权、入参校验与统一错误映射；多步事务、积分结算与协议状态机全部内聚在 `auth`、`mail`、`ai`、`privacy`、`storage`、`billing`、`mcp`、`netguard`、`ops`、`queue`、`settings` 与 `crypto` 领域包中。
-- **前端物理分包隔离（`web/src/`）**：普通工作台模块严禁直接或间接引入 `features/admin/*`，确保非管理员用户零下载管理视图、`admin.json` 语言包与 `recharts` 图表库。
+---
 
-## 有界流式 IMAP 同步与分层 `IDLE`
+## 1. 后端高内聚领域包全景（`backend/internal/`）
 
-- **杜绝 `fetchCmd.Collect()` 内存暴涨**：所有邮件一律通过 `fetchCmd.Next()` 逐封流式读取，单封硬上限 **`35 MiB`**（超限邮件仅截取前 `64 KiB` 头与摘要），且数据库事务回滚时自动清理新写入的物理 Blob。
-- **高可靠 `IDLEManager`**：遵循 RFC 2177 每 **25 分钟** 发送 `DONE` 续期，重连成功立即重置指数退避，`UIDVALIDITY` 变更自动清空旧映射；`cloud` 模式下按 Valkey 活跃窗口动态分层维持连接。
+`internal/api/` 路由层仅负责鉴权提取、参数校验与结构化 JSON 响应编码；所有多步数据库事务、分布式锁、积分扣减与协议状态机均严格收口在独立领域包内：
 
-## SHA-256 内容寻址存储与混合检索
+| 领域包 | 核心工程职责 |
+| :--- | :--- |
+| `config/` | 加载 `.env` / `../deploy/.env`、安全编码拼接 `PG*` DSN、经 HKDF-SHA256 自动派生 `SESSION_SECRET`、应用 `DEPLOYMENT_MODE` 默认策略 |
+| `db/` | `pgxpool` 连接池管理、在 `pg_advisory_lock(7418529630147)` 保护下执行内嵌 SQL 迁移 `0001`–`0019` 并校验 SHA-256 摘要 |
+| `crypto/` | Argon2id（`t=3, m=64MiB, p=2`）密码哈希、多版本 AES-256-GCM `KeyRing` 信封加密与覆盖 5 张数据库表 + 2 类 Valkey 键的在线 `bryfo rotate-keys` |
+| `auth/` | `bryfo_session` 会话管理、`EnsureBootstrapAdmin`、IP + 邮箱双维度限流（含内存降级兜底）、防重放 TOTP、OIDC + 2FA 挑战、`X-Bryfo-Step-Up` 与 5 路原子封禁遏制 |
+| `netguard/` | 拨号前 DNS 预解析、私网/云元数据 CIDR 拦截、直连已验证字面量 IP 防 DNS 重绑定、最多 3 跳重定向复检及 BYOK 强制纯公网拨号器 |
+| `mail/` | 封装 `go-imap/v2` 有界流式拉信（`fetchCmd.Next()`）、25 分钟 RFC 2177 `IDLE` 续期与 `cloud` 活跃分级、`lock:oauth:<id>` 刷新锁、`enmime/v2` CJK 旧编码转码及 RFC 2046 发信/撤回/定时队列 |
+| `mailserver/` | Stalwart v1.2.1 JMAP 控制面、5 项 DNS 自动核验、套餐配额联动与 `mailserver_cleanup_tasks` 持久化状态机 |
+| `storage/` | SHA-256 内容寻址本地存储（含启动期 `ProbeDirWritable` 写权限探针）、AWS SDK v2 S3/R2 适配、在线热切 `DynamicStore`、`> 2 MiB` 按需流式缓存与两阶段墓碑 GC |
+| `privacy/` | 7 类 RE2 + 数学校验/上下文 PII 识别器、只增不减 `UserPrivacyOverlay`、Valkey 加密映射表、Magpie 工具 `UnmaskJSON`/`MaskJSON` 桥接与防数字截断 `StreamUnmasker` |
+| `ai/` | `pg_trgm` + `pgvector`（`vector`/`halfvec`）RRF（`k=60`）混合检索、6 轮工具调用闭环、写作风格提取、自然语言编译规则、预拟草稿与早晚双简报 |
+| `mcp/` & `tools/` | Streamable HTTP `/mcp`（`bryfo-mail` v0.2.0，12 工具）、4 级权限作用域、`<untrusted_email_content>` 隔离与 15 分钟 `confirm_write` 人工审批 |
+| `billing/` | 人民币/美元整数最小货币单位套餐与充值包、`SELECT ... FOR UPDATE` 双池扣费（先到期赠送桶后永久充值池）、`shopspring/decimal` 精确折算与闭锁验签回调 |
+| `sse/`, `queue/`, `settings/`, `ops/` | 25s 心跳 SSE Hub + 50 条事件断线回放、Asynq 三级优先队列、Valkey Pub/Sub 热配置同步、存活/就绪探针与 `bryfo_*` Prometheus 指标 |
 
-- **跨邮件去重与两阶段 GC（`blob_objects`）**：本地与 S3/R2 统一按 `sha256/<2>/<2>/<sha256>` 引用计数存储，每 6 小时通过 `zeroed_at` + 1 小时宽限期 + `FOR UPDATE SKIP LOCKED` 清理无引用对象。
-- **RRF（`k=60`）混合排序**：融合 PostgreSQL `pg_trgm` 字面检索与 `pgvector` 余弦相似度（`<= 2000` 维使用 `vector` HNSW；`2001–4000` 维自动切换 `halfvec` HNSW 索引）。
+---
+
+## 2. 有界内存 IMAP 流式同步与分级 `IDLE`
+
+1. **杜绝容器 OOM 的逐封流式拉取**：严禁调用一次性把整批邮件读入内存的 `fetchCmd.Collect()`，全程通过 `fetchCmd.Next()` 逐封流式解析并施加单封 **`35 MiB`** 硬上限，按 `(account_id, folder, uid)` 与 `Message-ID` 幂等去重（若数据库事务回滚自动清理新写入文件块）。
+2. **`UIDVALIDITY` 重置自愈与分布式互斥锁**：检测到上游文件夹 `UIDVALIDITY` 变更时立即清空失效 UID 映射后重同步；Google/Microsoft XOAUTH2 令牌刷新前先在 Valkey 获取 `lock:oauth:<accountID>`（拿锁后重读数据库防并发覆盖），增量同步与历史回溯共用单账号互斥锁。
+3. **25 分钟 RFC 2177 `IDLE` 续期与云端活跃分级**：长连接每 **`25` 分钟** 发送一次 `DONE` 重新进入 `IDLE`，重连成功后立即清零指数退避。`cloud` 模式下根据 Valkey `user:active:<uid>`（默认 `30` 分钟活跃窗口）动态维持在线用户的实时 `IDLE`，离线租户自动平滑降级为每 `15` 分钟后台轮询。
+4. **虚拟全量文件夹去重与本地附件提取**：自动识别 `[Gmail]/All Mail` 等虚拟汇总目录（`is_all_mail`），在已有独立收件箱/已发送目录时跳过重复全量拉取；对 `<= 2 MiB` 的非内联常见办公附件做纯 Go 有界文本提取（`8 MiB` 防压缩炸弹上限、单封 `4,000` 字符上限）写入 `search_text`。
+
+---
+
+## 3. 统一出站发信守卫、撤回队列与状态一致性
+
+- **领域层统一发信闸门**：立即发送、发送撤回（`undo_seconds <= 60s`）、定时发送（`schedule_token`）、日历 RSVP 回复与 MCP `send_email` 统一收敛至 `mail.Service` 发信守卫，集中校验 `outbound_smtp_paused`、`emergency_read_only` 与发信配额，并原子抢占 `send_status = 'sending'`（并发重复提交直接返回 `409 DRAFT_ALREADY_SENDING`）。
+- **RFC 2046 MIME 顺序与降级保护**：`multipart/alternative` 严格按规范先序列化 `text/plain` 再序列化 `text/html`。一旦上游 SMTP 投递成功，即使本地对象存储因宿主机挂载目录缺写权限导致 `blobs.Put` 失败，数据库仍确保将邮件翻转为 `is_draft = FALSE, send_status = 'sent'`，绝不把已发出的邮件错误留在草稿箱误导用户重发。
+
+---
+
+## 4. SHA-256 去重存储、大附件按需流式缓存与两阶段 GC
+
+- **跨邮件/跨租户 SHA-256 去重**：所有 `.eml` 原文与附件按 `sha256/<2>/<2>/<sha256>` 存入 `blob_objects` 并维护原子引用计数 `ref_count`（二次命中已归零对象时自动清除 `zeroed_at` 墓碑）。
+- **云端大附件按需拉取**：当 `STORAGE_ONDEMAND_THRESHOLD_BYTES > 0`（`cloud` 默认 `2 MiB`）时，超大附件仅落库元数据与 `imap_uid`/`imap_part_spec`（`stored_remotely = true`），点开时实时从源 IMAP 流式拉取（上限 `35 MiB`）并写入 **7 天临时缓存**。
+- **两阶段墓碑垃圾回收**：删信使 `ref_count` 归零时仅打上 `zeroed_at = NOW()` 时间戳，不在用户请求事务内直接删物理文件。每 **6 小时**（`0 */6 * * *` 低优队列或 `/admin/infra` 手动触发），`SweepZeroedBlobs` 对满 **1 小时宽限期**的墓碑行加 `FOR UPDATE SKIP LOCKED` 行锁与 Savepoint 安全物理清理，同时校对引用计数并清理超 `24h` 孤儿块与超 `1h` 的 `.tmp-*` 残片。
+
+---
+
+## 5. 自适应高维 `pgvector` HNSW 与防搜索引擎收录
+
+- **自适应 `vector` / `halfvec` 索引**：Embedding 维度 `<= 2000` 时构建标准 `vector` HNSW 索引；维度落在 `2001–4000` 区间时自动切换构建 `halfvec` 半精度 HNSW 索引（突破 PostgreSQL 标准 `vector` HNSW 的 2000 维上限），并与 `pg_trgm` 经 RRF（`k=60`，语义权重 `1.2x`）融合重排。
+- **应用端默认防收录保护**：所有前端 HTML 响应强制携带 `X-Robots-Tag: noindex, nofollow`，`/robots.txt` 全局禁止抓取，确保暴露在公网的自托管工作台不会被搜索引擎或 AI 爬虫收录。

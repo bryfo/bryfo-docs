@@ -21,8 +21,8 @@ export function meta({ data }: Route.MetaArgs) {
     {
       name: 'description',
       content: isZh
-        ? 'Bryfo 官方中英双语文档：工作台使用指南、4 变量 Docker 自托管、/admin 热配置控制台、REST/SSE/MCP 接口契约与双向 PII 脱敏安全架构。'
-        : 'Official documentation for Bryfo: workspace user guides, 4-variable Docker self-hosting, /admin control plane, REST/SSE/MCP references, and bidirectional PII privacy architecture.',
+        ? 'Bryfo 官方中英双语文档：工作台使用指南、Docker 自托管与初始管理员配置、全量环境变量、/admin 热配置控制台、REST/SSE/MCP 接口契约与双向 PII 脱敏安全架构。'
+        : 'Official documentation for Bryfo: workspace user guides, Docker self-hosting & initial admin setup, full environment variables, /admin control plane, REST/SSE/MCP references, and bidirectional PII privacy architecture.',
     },
   ];
 }
@@ -42,7 +42,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         },
         {
           title: '自托管与管理台（Self-Hosting & Admin）',
-          desc: '4 个环境变量一键启动 Docker Compose、/admin 九大热配置工作台、S3/R2 存储切换、Stalwart 自建域名邮局、加密备份与密钥轮换。',
+          desc: 'Docker Compose 部署与初始管理员账号配置、45+ 全量环境变量表、OIDC/XOAUTH2/S3/R2 热配置、Stalwart 自建邮局、加密备份与密钥轮换。',
           href: `${prefix}/self-hosting`,
           icon: Server,
           badge: '站长与运维',
@@ -72,7 +72,7 @@ export default function Home({ loaderData }: Route.ComponentProps) {
         },
         {
           title: 'Self-Hosting & Admin',
-          desc: 'Launch with 4 bootstrap .env variables, configure the 9 hot-reloaded /admin workbenches, S3/R2 storage, Stalwart v1.2.1 domain mailserver, backups, and key rotation.',
+          desc: 'Docker Compose setup & initial admin credentials, 45+ environment variable reference, OIDC/XOAUTH2/S3/R2 hot-reload, Stalwart v1.2.1 mailserver, backups, and key rotation.',
           href: `${prefix}/self-hosting`,
           icon: Server,
           badge: 'Operators',
@@ -115,8 +115,8 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
           <p className="text-base leading-relaxed text-fd-muted-foreground sm:text-lg">
             {isZh
-              ? '从单机 4 变量 Docker 自托管、日常收件箱分流与双向脱敏 AI 助手，到接入外部 MCP 编程代理与多租户生产运维。'
-              : 'Everything you need to use, self-host, administer, and integrate Bryfo — from calm daily inbox triage and PII-shielded AI to Streamable HTTP MCP agents.'}
+              ? '从 Docker 自托管与初始管理员引导、主流邮箱接入排障、双向脱敏 AI 助手，到接入外部 MCP 编程代理与多租户生产运维。'
+              : 'Everything you need to use, self-host, administer, and integrate Bryfo — from initial admin bootstrap and calm inbox triage to PII-shielded AI and Streamable HTTP MCP agents.'}
           </p>
 
           <div className="flex flex-wrap items-center gap-3 pt-2">

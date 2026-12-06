@@ -11,7 +11,7 @@
     "build": "react-router build && node scripts/postbuild-seo.mjs",
     "preview": "wrangler dev --ip 127.0.0.1 --port 4173",
     "typecheck": "react-router typegen && tsc --noEmit",
-    "deploy": "wrangler deploy"
+    "deploy": "cf deploy --prebuilt"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.2.6",

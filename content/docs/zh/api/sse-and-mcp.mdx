@@ -1,36 +1,61 @@
 ---
-title: 实时 SSE 事件流与内置 MCP 服务端
-description: /api/v1/events 推送契约与 bryfo-mail v0.2.0 暴露的 12 个 MCP 工具说明。
+title: 实时 SSE 事件流与 Streamable HTTP MCP 协议
+description: GET /api/v1/events（断线重连补发）、POST /api/v1/ai/conversations/{id}/messages 流式对话帧以及 /mcp（bryfo-mail v0.2.0）协议详解。
 ---
 
-## 实时事件推送（`GET /api/v1/events`）
+Bryfo 提供两条标准 Server-Sent Events（SSE）实时流通道，并在 `/mcp` 暴露原生 **Streamable HTTP Model Context Protocol（MCP）** 服务端。
 
-已登录前端通过 `/api/v1/events`（`text/event-stream`）保持长连接，内置 **25 秒心跳** 与单用户 **最近 50 条事件断线补发**（`Last-Event-ID`）：
+---
 
-| 事件名 | 关键字段 | 触发时机 |
+## 1. 工作台全局实时事件流（`GET /api/v1/events`）
+
+- **鉴权方式**：携带有效 `bryfo_session` Cookie。
+- **心跳保活与动态复核**：服务端每 **`25` 秒** 发送一次 `: ping` 注释帧，同时实时复核用户启用状态与 IP 黑名单（一旦账号被禁用或命中封禁，立即主动断开流）。
+- **断线无损续传（`Last-Event-ID`）**：每个事件都会写入 Valkey 环形回溯队列（`sse:backlog:<uid>`，保留最近 **`50` 条事件**、TTL **`5` 分钟**）。网络闪断重连时浏览器自动附带 `Last-Event-ID`，后端精准补发漏收事件。
+
+### 全部 11 种工作台 SSE 事件类型
+
+| 事件名（`event:`） | 触发时机与典型负载字段 |
+| :--- | :--- |
+| `connected` | 握手建连成功确认（`{"status": "ok"}`） |
+| `mail.new` | 同步或投递收到新邮件（`account_id`、`thread_id`、`message_id`、`subject`、`from`） |
+| `thread.updated` | 已读/星标/归档/移动文件夹/标签/Snooze/删除状态变更（`thread_id`、`action`） |
+| `account.sync_status` | 邮箱同步进度或 IMAP/本地存储写入异常状态更新（`account_id`、`sync_status`、`last_error`） |
+| `ai.classified` | 单封或单会话后台 AI 分类完成（`thread_id`、`category`） |
+| `ai.classify_progress` | 批量历史邮件 AI 分类进度（`completed`、`total`） |
+| `ai.reindex_progress` | `pgvector` HNSW 向量索引重建进度（`indexed`、`total`、`status`） |
+| `ai.digest_ready` | 早晚定时或手动 `AI 简报` 生成完毕（`digest_id`、`period_label`） |
+| `mcp.pending_action` | 外部 `/mcp` 客户端发起 `confirm_write` 写操作待审批（`action_id`、`tool`、`summary`） |
+| `billing.updated` | 支付回调入账、套餐变更或兑换码核销成功（`plan_id`、`total_credits`） |
+| `billing.expiry_notice` | 赠送积分桶即将到期或订阅逾期宽限提醒 |
+
+---
+
+## 2. AI 助手流式对话 SSE（`POST /api/v1/ai/conversations/{id}/messages`）
+
+发送提问后接口返回 `Content-Type: text/event-stream`，在服务端最多执行 **6 轮 Magpie 工具调用闭环** + 最终回答合成，并通过 `StreamUnmasker` 实时把占位符还原为真实信息流式推给前端：
+
+| SSE `event:` | JSON `data:` 结构示例 | 含义说明 |
 | :--- | :--- | :--- |
-| `thread.updated` | `thread_ids`、`action` | 新邮件入库、草稿发出、归档、稍后处理或跟进到期唤醒 |
-| `account.sync_status` | `account_id`、`sync_status`、`last_error` | IMAP `IDLE` 或增量同步状态变化 |
-| `ai.classify_progress` | `processed`、`total` | 后台批量分类进度更新 |
-| `ai.digest_ready` | `digest_id`、`period` | 早间、晚间或手动 `AI Brief` 生成完成 |
-| `mcp.approval_requested` | `action_id`、`tool`、`summary` | `confirm_write` 作用域下的外部代理操作等待人工审批 |
-| `session.revoked` | `reason` | 退出登录或管理员封禁时即时断开活动流 |
+| `tool_call` | `{"id": "...", "name": "search_emails", "arguments": {...}}` | 模型调用内部邮件检索/阅读工具（参数处于脱敏态） |
+| `tool_result` | `{"id": "...", "name": "search_emails", "preview": "..."}` | 工具执行完毕（内部经 `UnmaskJSON` 查库后再 `MaskJSON` 回传模型） |
+| `delta` | `{"content": "为您找到以下 2 笔待付账单..."}` | 已完成实时脱敏还原的增量文本片段，可直接渲染上屏 |
+| `done` | `{"message_id": "...", "usage": {"prompt_tokens": 812, "completion_tokens": 194, "credits_charged": 2}}` | 本轮对话落库并完成账本积分结算 |
+| `error` | `{"code": "INSUFFICIENT_CREDITS", "error": "..."}` | 流内结构化异常通知 |
 
-## Streamable HTTP MCP（`/mcp`，`bryfo-mail` `v0.2.0`）
+---
 
-通过 `Authorization: Bearer <token>` 认证。所有返回的邮件内容均包裹在 `` `<untrusted_email_content>` `` 隔离标签中，且当 Token 开启 `apply_privacy_filter = true` 时自动执行出站 PII 脱敏。
+## 3. Streamable HTTP MCP 服务端协议（`/mcp`、`/mcp/*`）
 
-| 工具名称 | 最低权限域 | 功能说明 |
-| :--- | :--- | :--- |
-| `list_accounts` | `read_only` | 列出当前 Token 授权可访问的邮箱账号 |
-| `list_threads` | `read_only` | 按文件夹、邮箱、标签或未读状态分页查询会话 |
-| `search_emails` | `read_only` | 执行支持高级算子的字面 + 向量混合 RRF（`k=60`）检索 |
-| `get_thread` | `read_only` | 读取单条会话内的完整邮件正文与附件元数据 |
-| `create_draft` | `draft_only` | 创建未发送草稿 |
-| `apply_label` | `confirm_write` / `full` | 添加或移除会话标签 |
-| `mark_read` | `confirm_write` / `full` | 标记已读或未读 |
-| `archive_thread` | `confirm_write` / `full` | 归档会话并同步上游 IMAP `MOVE` |
-| `snooze_thread` | `confirm_write` / `full` | 延后处理会话至指定时间 |
-| `trash_thread` | `confirm_write` / `full` | 移入废纸篓 |
-| `send_email` | `confirm_write` / `full` | 通过 SMTP 发送邮件 |
-| `delete_thread` | `confirm_write` / `full` | 彻底删除会话并同步上游 `EXPUNGE` |
+- **服务标识**：`bryfo-mail`（`v0.2.0`）
+- **传输协议**：标准 MCP Streamable HTTP（基于官方 `github.com/modelcontextprotocol/go-sdk` 实现）。
+- **认证与错误格式**：请求头携带 `Authorization: Bearer <bry_token>`（单令牌限流 `120 次/分钟`；鉴权、配额或熔断拒绝时统一通过 `json.NewEncoder` 返回标准 `{"code": "...", "error": "..."}` JSON）。
+- **防间接提示词注入**：`get_thread` 与 `search_emails` 返回的所有外部不可信邮件主题、发件人与正文均包裹在 `<untrusted_email_content>...</untrusted_email_content>` 定界符中。
+- **令牌级出站脱敏**：开启 `apply_privacy_filter = true` 的令牌会对所有工具输出递归执行 `walkAndMaskJSON` 脱敏，同时保留 `thread_id`、`account_id` 等结构化主键字段（`mcpPrivacySkipKeys`）以确保后续工具调用不断链。
+
+### `confirm_write` 人工在环审批状态机
+
+1. 外部 Agent 使用 `confirm_write` 作用域令牌调用写工具（如 `send_email` 或 `delete_thread`）。
+2. 服务端将其暂存至 `mcp_pending_actions` 表（有效期 **`15` 分钟**），通过 SSE 向用户的网页工作台实时推送 `mcp.pending_action` 弹窗提醒，并向 Agent 返回待人工确认回执。
+3. 用户在网页端核对收件人、正文或目标会话后点击 **批准**（`POST /api/v1/mcp/pending/{id}/approve`）或 **拒绝**（`POST /api/v1/mcp/pending/{id}/reject`）。
+   - 即使管理员开启了紧急熔断 `mcp_disabled = true`，令牌查看/吊销接口（`GET/DELETE /api/v1/mcp/tokens`）与待批驳回接口（`GET /mcp/pending`、`POST .../reject`）依然保持开放以便应急止损。

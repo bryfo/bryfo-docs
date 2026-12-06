@@ -1,36 +1,106 @@
 ---
-title: /admin Control Plane & Hot Settings
-description: Configure OIDC, XOAUTH2, S3/R2 storage, AI routing, and 5 emergency circuit breakers live without container restarts.
+title: /admin Control Plane & Provider Setup
+description: Complete walkthrough of Step-Up security, OIDC SSO, Google & Microsoft Mail XOAUTH2, S3/R2 DynamicStore, Site AI routing, and all 9 /admin/* workbenches.
 ---
 
-Operational policies live encrypted in PostgreSQL (`system_settings` and domain tables) and broadcast live across `api` and `worker` processes via Valkey Pub/Sub.
+Bryfo's `/admin/*` console lets administrators configure OIDC SSO, Google/Microsoft Mail XOAUTH2, Cloudflare Turnstile, S3/R2 object storage, transactional SMTP, AI routing, Stalwart mailserver domains, and emergency circuit breakers **live without editing `.env` or restarting containers**. Changes encrypt under `KeyRing` in PostgreSQL and broadcast immediately across all `api` and `worker` processes via Valkey Pub/Sub.
 
-## Step-Up Re-Verification (`X-Bryfo-Step-Up`)
+> Frontend routes, `admin.json` translations, and `recharts` bundles are lazy-split via `React.lazy` so regular webmail users download zero admin code.
 
-Privileged `/admin/*` mutations require a **10-minute session-bound `X-Bryfo-Step-Up` token** (`POST /api/v1/auth/step-up`):
-- Verified via live **6-digit TOTP** (or single-use recovery code) when `totp_enabled = true`, or local password / fresh (`<= 5m`) OIDC login otherwise.
-- 5 consecutive failed Step-Up attempts within 15 minutes lock out Step-Up for that `(user, IP)` pair.
-- **Origin Change Guard (`API_KEY_REQUIRED_ON_ORIGIN_CHANGE`)**: Stored upstream API keys are never returned unmasked; changing an upstream endpoint URL requires re-entering the API key.
+---
 
-## The 9 `/admin/*` Workbenches
+## 1. Step-Up Security (`X-Bryfo-Step-Up`) & Origin Secret Guard
 
-| Route | Key Controls |
-| :--- | :--- |
-| `/admin` | 14-day telemetry trends, user/mailbox totals, and subsystem health summary |
-| `/admin/users` | User search, role promotion, plan/credit overrides, and **5-way atomic containment** (revokes sessions, SSE, IDLE, pending MCP approvals, and `/mcp` tokens) |
-| `/admin/ai` | `@earendil-works/pi-ai` catalog, custom gateways, embeddings (`halfvec` HNSW for `2001–4000` dims), and token-to-credit pricing |
-| `/admin/privacy` | Mandatory global outbound PII baseline (`obfuscate` vs. `placeholder`) |
-| `/admin/infra` | SHA-256 deduplication telemetry, live `Local` ↔ `S3 / R2 / Garage / OSS` switching (`DynamicStore`), manual GC trigger, and `LOG_LEVEL` / `METRICS_TOKEN` / `IDLE_*` tuning |
-| `/admin/mailserver` | Stalwart v1.2.1 JMAP connection, DNS ownership/MX/SPF/DKIM/DMARC verification, and managed mailboxes |
-| `/admin/security` | Registration policy, System SMTP, OIDC SSO, Google/Microsoft Mail XOAUTH2, Cloudflare Turnstile, IP/domain blocklist, **5 emergency circuit breakers**, and immutable `security_audit_logs` |
-| `/admin/plans` | *(Cloud / `BILLING_ENABLED=true`)* Dual-currency (`USD`/`CNY`) tiers and batch SHA-256 redeem codes |
-| `/admin/orders` | *(Cloud / `BILLING_ENABLED=true`)* Stripe, Alipay, WeChat Pay V3, EPay gateways, manual fulfill, and snapshot-restoring refunds |
+Reading `/admin/*` views requires an active `role = 'admin'` session, while **every privileged mutation** prompts for **Step-Up Authentication** (`POST /api/v1/auth/step-up`):
 
-## 5 Emergency Blue-Team Circuit Breakers
+- **10-Minute Session-Bound Token**: Mints an `X-Bryfo-Step-Up` header cryptographically bound to `(userID, sessionIDHash)` for `10` minutes.
+- **Verification Factor**:
+  - If `totp_enabled = true`: Requires a live **6-digit TOTP code** (protected by a 120s Valkey `totp:used` anti-replay window) or a single-use recovery code.
+  - If `totp_enabled = false`: Requires your local Argon2id password, or an OIDC sign-in completed within the last **`5` minutes** (older OIDC sessions without 2FA return `403 STEP_UP_REAUTH_REQUIRED`).
+- **Brute-Force Lockout**: `5` consecutive failed Step-Up attempts within `15` minutes lock out Step-Up for that `(user, IP)` pair for `15` minutes.
+- **Secret Origin Guard (`API_KEY_REQUIRED_ON_ORIGIN_CHANGE`)**: Secrets stored via `/admin/*` are never echoed unmasked in `GET` responses. Updating non-secret fields on an existing endpoint preserves the stored secret, whereas **changing an upstream URL/host origin** (`issuer_url`, `s3_endpoint`, `smtp_host`, `ai_base_url`, `jmap_base_url`) requires re-entering the API key/password (`400 API_KEY_REQUIRED_ON_ORIGIN_CHANGE`) so a compromised session cannot exfiltrate stored credentials to an attacker-controlled server.
 
-Toggleable instantly under `/admin/security`:
-1. `emergency_read_only` — Blocks state-changing user mutations across HTTP and `/mcp`.
-2. `outbound_smtp_paused` — Pauses all user SMTP submissions and scheduled sends.
-3. `mcp_disabled` — Rejects all `/mcp` traffic instance-wide.
-4. `ai_disabled` — Pauses site AI chat, classification, briefs, and pre-drafts.
-5. `invite_and_oidc_register_paused` — Freezes invite-code and OIDC auto-registration.
+---
+
+## 2. Step-by-Step Provider Integrations
+
+### 2.1 OIDC Single Sign-On (`/admin/security` — Pocket ID, Authentik, Keycloak, Okta)
+
+1. In your Identity Provider, create a **Confidential OAuth2 / OIDC Web Client**:
+   - **Redirect / Callback URI**:
+     ```text
+     https://mail.example.com/api/v1/auth/oidc/callback
+     ```
+     *(Replace `https://mail.example.com` with your exact `APP_PUBLIC_URL`.)*
+   - **Grant Type**: `Authorization Code`
+   - **Scopes**: `openid`, `profile`, `email`
+2. Ensure your IdP returns `"email_verified": true` in the ID Token or UserInfo response (unverified email claims are rejected with `ErrOIDCEmailNotVerified`).
+3. Open **`/admin/security -> OIDC Single Sign-On`**, enter **Provider Name** (e.g. `Pocket ID` or `Authentik`), **Issuer URL** (the base URL before `/.well-known/openid-configuration`), **Client ID**, and **Client Secret**, click **Test Discovery**, toggle **Enable OIDC**, and save.
+4. **Account Linking & 2FA Rules**:
+   - **Auto-Register (`OIDC_AUTO_REGISTER`)**: When enabled, first-time verified IdP users automatically receive a `member` account. When disabled, users must already exist.
+   - **Anti-Takeover Link Protection**: If a local password account with the same email already exists and is not yet linked to OIDC, anonymous OIDC login redirects with `?error=oidc_link_requires_login` — the user must sign in locally once first to bind OIDC.
+   - **OIDC + TOTP Enforcement**: If the target Bryfo account has `totp_enabled = true`, OIDC never bypasses 2FA; it issues a 5-minute single-use `oidc_totp` challenge on `/auth/login`.
+
+### 2.2 Google Mail One-Click XOAUTH2 (`/admin/security`)
+
+Allow users to connect Gmail / Google Workspace accounts without generating App Passwords:
+
+1. Open **[Google Cloud Console](https://console.cloud.google.com/)** -> **APIs & Services -> Library**, and enable the **Gmail API**.
+2. Go to **Google Auth Platform / OAuth consent screen**:
+   - Choose **Internal** (Google Workspace org only) or **External** (while in *Testing* status, add allowed Gmail addresses under **Test users**; submit verification before switching public `cloud` apps to *In production*).
+   - Add scopes: `openid`, `email`, `profile`, and `https://mail.google.com/`.
+3. Go to **Credentials -> Create Credentials -> OAuth client ID** (`Web application`):
+   - **Authorized redirect URI**:
+     ```text
+     https://mail.example.com/api/v1/accounts/oauth/google/callback
+     ```
+4. Paste the **Client ID** and **Client Secret** into **`/admin/security -> Mail Account OAuth (XOAUTH2)`** and save.
+
+### 2.3 Microsoft Outlook / Microsoft 365 XOAUTH2 (`/admin/security`)
+
+1. Open **[Microsoft Entra Admin Center](https://entra.microsoft.com/)** -> **Identity -> Applications -> App registrations -> New registration**:
+   - **Supported account types**: Select **Accounts in any organizational directory (Any Microsoft Entra ID tenant - Multitenant) and personal Microsoft accounts** (Bryfo uses the `/common` authority endpoint so both `@outlook.com`/`@hotmail.com` and M365 work accounts work).
+   - **Redirect URI** (Platform: **`Web`**):
+     ```text
+     https://mail.example.com/api/v1/accounts/oauth/microsoft/callback
+     ```
+2. Under **Certificates & secrets -> New client secret**, generate a secret and copy its **Value** (not the Secret ID).
+3. Under **API permissions -> Add a permission -> Microsoft Graph / Office 365 Exchange Online (Delegated)**, ensure these scopes are configured:
+   - `openid`, `email`, `profile`, `offline_access`
+   - `https://outlook.office.com/IMAP.AccessAsUser.All`
+   - `https://outlook.office.com/SMTP.Send`
+4. Paste the **Application (client) ID** and **Client Secret Value** into **`/admin/security -> Mail Account OAuth (XOAUTH2)`** and save.
+
+### 2.4 S3-Compatible Object Storage Matrix (`/admin/infra`)
+
+Open **`/admin/infra -> Object Storage`**, switch Backend from `local` to `s3`, fill in the provider settings below, click **Test Bucket (`HeadBucket`)**, and save (`DynamicStore` hot-switches immediately):
+
+| Provider | Endpoint (`s3_endpoint`) | Region (`s3_region`) | `force_path_style` | Notes |
+| :--- | :--- | :--- | :---: | :--- |
+| **Cloudflare R2** | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` | `auto` | `false` | Zero egress fees; ideal for `cloud` & off-host backups |
+| **AWS S3** | Leave empty *(or `https://s3.<region>.amazonaws.com`)* | e.g. `us-east-1` | `false` | Standard IAM user or bucket-scoped policy (`GetObject`, `PutObject`, `DeleteObject`, `ListBucket`) |
+| **Aliyun OSS** | `https://oss-cn-hangzhou.aliyuncs.com` | `oss-cn-hangzhou` | `false` | Use the S3-compatible HTTPS endpoint without bucket prefix |
+| **Garage / SeaweedFS** | `https://s3.internal.example.com` | `garage` / `us-east-1` | **`true`** | Self-hosted S3 gateways typically require path-style addressing |
+
+- **Presigned Downloads (`s3_presign_download`)**: Even when enabled, Bryfo restricts `302` presigned S3 redirects strictly to explicit `?download=1` (non-preview) clicks; CID inline images and PDF/bitmap previews always stream same-origin under `SandboxMediaCSP`.
+
+### 2.5 System Transactional SMTP & Cloudflare Turnstile (`/admin/security`)
+
+- **System SMTP**: Required before enabling 6-digit registration verification codes, password reset emails, or email security alerts. Supports port `587` (`starttls`) and port `465` (`tls`). Always click **Send Test Email** to verify delivery before toggling `require_email_verify` in Site Policy.
+- **Cloudflare Turnstile**: Create a Turnstile widget in Cloudflare Dashboard added to your `APP_PUBLIC_URL` hostname and paste the **Site Key** + **Secret Key** into `/admin/security` to protect `/register` and `/forgot-password`.
+
+---
+
+## 3. Reference: All 9 `/admin/*` Workbenches
+
+| Route | Workbench | Core Capabilities |
+| :--- | :--- | :--- |
+| `/admin` | **Overview** | Total users, active mailboxes, message/thread counts, subsystem health, and 14-day AI & CNY/USD revenue charts. |
+| `/admin/users` | **Users & Invites** | Search accounts, inspect storage/mailboxes/sessions/MCP tokens, manage invite codes, reset passwords/2FA, and execute **5-Way Atomic User Containment** (disabling a user immediately revokes `bryfo_session` cookies, disconnects SSE streams, pauses IMAP `IDLE`, rejects pending MCP actions, and revokes `/mcp` tokens). |
+| `/admin/ai` | **AI Routing & Pricing** | Configure Chat, Classification (`gpt-4.1-nano` etc.), and Embedding endpoints (`<= 2000` dims `vector` HNSW; `2001–4000` dims `halfvec` HNSW), trigger background classification/reindex, and set per-model token credit rates (`BILLING_ENABLED=true`). |
+| `/admin/privacy` | **Global Privacy Baseline** | Configure mandatory outbound PII detectors (`EMAIL`, `PHONE`, `ID_CARD`, `BANK_CARD`, `OTP`, `SECRET`, `IP`), `obfuscate` vs `placeholder` mode, custom RE2 rules, JSON import/export, and live redaction testing. |
+| `/admin/infra` | **Storage & Infrastructure** | SHA-256 deduplication telemetry, live `local`/`s3` `DynamicStore` switch, manual two-phase GC (`Trigger GC`), live `LOG_LEVEL`/`SENTRY_DSN`/`METRICS_TOKEN`/`IDLE_*` tuning, and Asynq dead-letter queue retry/clear. |
+| `/admin/mailserver` | **Managed Mail Server** | Bind Stalwart v1.2.1 (`sidecar` or `external`), provision custom domains with `ed25519`/`rsa2048` DKIM, run automated DNS checks, assign/suspend mailboxes, and inspect durable JMAP tasks. |
+| `/admin/security` | **Security & Circuit Breakers** | 24h security posture, registration & `billing_enabled` toggles, maintenance banner, OIDC/XOAUTH2/SMTP/Turnstile, IP & email-domain blocklist, alert webhooks, immutable `security_audit_logs` search & SHA-256 signed NDJSON export, plus the **5 Emergency Circuit Breakers**:<br/>1. `emergency_read_only` (blocks all user writes)<br/>2. `outbound_smtp_paused` (halts all outbound sends)<br/>3. `mcp_disabled` (blocks `/mcp` while keeping token revocation & pending rejection open)<br/>4. `ai_disabled` (halts site AI completions, briefs, and pre-drafts)<br/>5. `invite_and_oidc_register_paused` (freezes invite & OIDC signups) |
+| `/admin/plans` | **Plans & Redeem Codes** | *(Visible when `BILLING_ENABLED=true`)* Manage `free`/`pro`/`ultra` or custom plan slugs in integer `CNY` & `USD` minor units, quotas, feature gates, and batch SHA-256 redeem codes (`BRYFO-XXXX-XXXX-XXXX`) with CSV export. |
+| `/admin/orders` | **Orders & Gateways** | *(Visible when `BILLING_ENABLED=true`)* Configure Stripe (`USD`), Alipay (`CNY`), WeChat Pay V3 (`CNY`), and EPay (`CNY`), inspect order lifecycles, run Step-Up **Manual Fulfill**, or execute local **Order Refunds**. |

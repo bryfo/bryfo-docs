@@ -1,10 +1,11 @@
 {
   "title": "自托管与管理台",
-  "description": "4 变量 Docker 快速部署、/admin 热配置控制台、Stalwart 自建邮局与生产运维",
+  "description": "Docker 部署、初始管理员账号配置、全量环境变量、/admin 控制台、Stalwart 自建邮局与生产运维",
   "icon": "Server",
   "root": true,
   "pages": [
     "index",
+    "environment-variables",
     "production-hardening",
     "admin-console",
     "stalwart-mailserver",

@@ -1,28 +1,75 @@
 ---
-title: 连接邮箱账号与归档导入
-description: 接入 Gmail、Outlook、网易 163、QQ、飞书、iCloud、自定义 IMAP/SMTP 或自建域名邮箱。
+title: 连接邮箱、各服务商参数表与归档导入
+description: Gmail、Outlook、网易 163/126、QQ 邮箱、飞书、iCloud 完整 IMAP/SMTP 参数与授权码获取步骤，同步故障排查、中继别名及 MBOX/ZIP 导入导出。
 ---
 
-打开 **设置（`⌘K` → 设置 → 邮箱账号）** 或点击左侧边栏 **添加新邮箱**，即可将多个邮箱汇聚到统一收件箱。
+打开 **设置（`Cmd/Ctrl + K` -> 设置 -> 邮箱账号）** 或点击左侧边栏底部的 **添加邮箱账号**，即可将多个外部邮箱或自建域名邮箱接入统一收件箱。所有邮箱密码、授权码与 OAuth 刷新令牌均使用 AES-256-GCM（`KeyRing`）加密存储，写入后绝不回显明文。
 
-## 支持的接入方式
+---
 
-| 接入方式 | 支持服务商 | 说明 |
-| :--- | :--- | :--- |
-| **OAuth 2.0（`XOAUTH2`）** | Google（`Gmail` / Workspace）、Microsoft（`Outlook` / 365） | 管理员在 `/admin/security` 配好客户端凭据后支持一键授权；刷新令牌加密落盘并带分布式锁自动续期。 |
-| **内置服务商预设** | `Gmail`、`Outlook`、`飞书 LarkSuite`、`QQ 邮箱`、`网易 163 邮箱`、`iCloud Mail` | 自动填充 `993` / `465` / `587` 端口与已发送保存策略。开启两步验证的邮箱请填写应用专用密码或客户端授权码。 |
-| **自定义 IMAP/SMTP** | Fastmail、Migadu、Purelymail、Poste.io、Dovecot/Postfix、自托管局域网 Proton Bridge | 支持隐式 `TLS` 与 `STARTTLS`，底层由 `netguard` 防护 SSRF 与 DNS 重绑定。 |
-| **托管自建域名邮箱** | 实例在 `/admin/mailserver` 挂载的 `Stalwart v1.2.1` 域名 | 开放 `self_claim` 的域名可直接在添加邮箱弹窗中自助申领 `@your-domain.example` 地址。 |
+## 1. 主流邮箱服务商参数与授权码获取速查表
 
-<Callout title="网易 163 / 126 邮箱排障提示（拉不到信 / Unsafe Login）">
-网易 Coremail 允许客户端通过 `IMAP LOGIN`（因此添加账号成功）并允许 `SMTP` 正常发信，但若安全策略触发会在 `SELECT INBOX` 拉取收件箱时拦截。请在 163 网页版 **设置 → POP3/SMTP/IMAP**：
-1. 确认开启 **IMAP/SMTP 服务**，密码栏填写 **客户端授权密码**（切勿填网页登录密码）；
-2. 将收取选项从默认的「最近 30 天」改为 **全部**；
-3. 若侧边栏邮箱旁出现红色感叹号提示 `Unsafe Login`，请登录网易账号安全中心放行本次新服务器 IP 登录。
+| 邮箱服务商 | 推荐方式 | IMAP 服务器与端口 | SMTP 服务器与端口 | `server_saves_sent` | 授权码 / 专用密码获取路径 |
+| :--- | :--- | :--- | :--- | :---: | :--- |
+| **Gmail / Google Workspace** | **Google OAuth** *（首选）* 或内置预设 | `imap.gmail.com` · `993`（`tls`） | `smtp.gmail.com` · `465`（`tls`） | `true` | 直接点击 **Google 一键连接**；或开启 Google 两步验证后前往 `myaccount.google.com/apppasswords` 生成 **16 位应用专用密码**。 |
+| **Outlook / Microsoft 365** | **Microsoft OAuth** *（强烈推荐）* | `outlook.office365.com` · `993`（`tls`） | `smtp.office365.com` · `587`（`starttls`） | `true` | 微软已普遍禁用基础密码登录 IMAP，请优先使用上方的 **Microsoft 一键连接**（`XOAUTH2`）。 |
+| **网易 163 / 126 邮箱** | 内置 `网易 163 邮箱` 预设 | `imap.163.com` · `993`（`tls`）*（126 填 `imap.126.com`）* | `smtp.163.com` · `465`（`tls`）*（126 填 `smtp.126.com`）* | `true` | 登录 163 网页版 **设置 -> POP3/SMTP/IMAP**，开启 **IMAP/SMTP 服务**获取**客户端授权密码**，并将下方的**收取邮件范围设为「全部」**（默认往往仅限近 30 天）。 |
+| **QQ 邮箱 / Foxmail** | 内置 `QQ 邮箱` 预设 | `imap.qq.com` · `993`（`tls`） | `smtp.qq.com` · `465`（`tls`） | `false` | 登录 QQ 邮箱网页版 **设置 -> 账户**，开启 **IMAP/SMTP 服务**生成 **16 位授权码**，并将收取选项改为 **「全部」**。 |
+| **飞书邮箱 / LarkSuite** | 内置 `LarkSuite` 预设 | 国际版 `imap.larksuite.com` / 国内版 `imap.feishu.cn` · `993`（`tls`） | `smtp.larksuite.com` / `smtp.feishu.cn` · `465`（`tls`） | `true` | 在飞书邮箱网页版 **设置 -> 第三方邮箱客户端** 中开启协议并生成专用密码，用户名填写完整企业邮箱地址。 |
+| **iCloud Mail** | 内置 `iCloud Mail` 预设 | `imap.mail.me.com` · `993`（`tls`） | `smtp.mail.me.com` · `587`（`starttls`） | `true` | 登录 `appleid.apple.com` -> **登录和安全 -> App 专用密码** 生成密码，用户名填主 `@icloud.com` / Apple ID 邮箱。 |
+| **Fastmail** | 自定义 IMAP/SMTP | `imap.fastmail.com` · `993`（`tls`） | `smtp.fastmail.com` · `465`（`tls`） | `true` | 在 Fastmail **Settings -> Privacy & Security -> Integrations** 创建勾选 `IMAP` 与 `SMTP` 的专用密码。 |
+| **Proton Mail Bridge** *（仅限内网自托管）* | 自定义 IMAP/SMTP | Bridge 局域网 IP · `1143`（`starttls`） | Bridge 局域网 IP · `1025`（`starttls`） | `true` | 仅支持 `DEPLOYMENT_MODE=self_hosted`（`MAIL_ALLOW_PRIVATE_SERVERS=true`）。 |
+
+<Callout title="什么是 server_saves_sent（服务器自动保存已发送）？" type="info">
+Gmail、Outlook、网易 163 等邮局在通过 SMTP 发信成功后，会自动在服务端的“已发送”文件夹生成副本（`server_saves_sent = true`），因此 Bryfo 不会重复执行 `IMAP APPEND` 以免出现两封一模一样的已发送邮件；而 QQ 邮箱及标准 Dovecot/Postfix 邮局（`server_saves_sent = false`）则由 Bryfo 自动将发出的 MIME 邮件写入远端 `Sent` 文件夹。内置预设已为你自动配好该开关。
 </Callout>
 
-## 签名、隐私中继别名与历史邮件导入
+---
 
-- **单账号配置**：支持独立设置发件显示名、色标、富文本签名、`Send-As` 发件别名，以及 **撤回发送缓冲秒数**（`0–60` 秒，默认 `8` 秒）。
-- **SimpleLogin 与 Addy.io**：在 **设置 → 邮箱账号** 绑定 API Key 后，写信时可一键生成一次性转发别名。
-- **本地归档导入（`POST /api/v1/account/import`）**：支持上传 `.eml`、`.mbox` 或 `.zip` 归档（单次上限 `256 MiB` / `2,000` 封邮件），附件自动按 SHA-256 去重。
+## 2. 邮箱绑定与拉信常见排障指南
+
+| 现象 / 报错信息 | 根本原因 | 解决办法 |
+| :--- | :--- | :--- |
+| 网易 163 报错 **`Unsafe Login. Please contact kefu@188.com`** | 网易对新服务器公网 IP 触发异地安全风控或校验 RFC 2971 `IMAP ID` | Bryfo 已对网易系域名内置完整 `IMAP ID` 握手；请查看 163 收件箱/短信安全提醒或登录 `reg.163.com` 确认放行本次新 IP 客户端登录，随后点 **立即同步** |
+| QQ 邮箱或 163 邮箱只拉到了最近 30 天的邮件 | 网页版默认将 IMAP 收取范围限制为“最近 30 天” | 在 QQ / 163 网页版设置中将 IMAP 收取范围改为 **「全部」**，回到 Bryfo `设置 -> 邮箱账号` 点击 **拉取历史邮件（Backfill）** |
+| 邮箱绑定成功、发信对方也能收到，但**收件箱拉不到信、且发出的信留在草稿箱** | 自托管时将 Docker `/data/blobs` 改成了 `root` 属主的宿主机目录挂载，导致容器内 `bryfo` 用户写入文件报 `permission denied` | 在服务器执行 `docker compose exec -u 0 app chown -R bryfo:bryfo /data/blobs`，再点击 **立即同步** 即可恢复 |
+| 提示 `AUTHENTICATIONFAILED` 认证失败 | 误填了网页端登录密码而非客户端授权码 / App 专用密码 | 按上方表格前往邮箱网页设置生成客户端专用授权码后重新填入 |
+| 填写 `192.168.x.x` / `10.x.x.x` 内网邮局被拦截 | `DEPLOYMENT_MODE=cloud` 为防御多租户 SSRF 强制封禁私有网段 | 内网私有邮局仅在 `DEPLOYMENT_MODE=self_hosted` 下放行 |
+
+---
+
+## 3. 自助认领托管域名邮箱（`@your-domain`）
+
+当实例管理员配置了 Stalwart 自建邮局（`/admin/mailserver`）并将域名设为 `self_claim`（允许自助认领）后：
+
+1. 点击 **添加邮箱账号 -> 认领域名邮箱**，选择后缀域名并输入前缀 `localpart`（`1–64` 位小写字母 `a-z`、数字 `0-9`、`.`、`_`、`-`，禁止连续 `..` 或 `admin`/`postmaster` 等系统保留前缀）。
+2. 系统通过 JMAP 异步完成开户（`202 Accepted`）并自动接入工作台，全程无需手动填写任何 IMAP/SMTP 参数。
+3. *（仅限 `self_hosted` 且管理员开启外部客户端权限时）* 如需在手机自带邮件 App 或 Thunderbird 中同时收发该邮箱，可在 **设置 -> 邮箱账号 -> 重置外部客户端密码**（需 `X-Bryfo-Step-Up` 验证）生成一次性 `AppPassword`。
+
+---
+
+## 4. 账号签名、发件别名（`Send-As`）与一次性隐私中继别名
+
+### 个性化签名、颜色徽标与 `Send-As` 别名（`设置 -> 邮箱账号`）
+- 可为每个邮箱单独设置**区分色圆点**、**发件人显示名**、**富文本签名**、**发送撤回等待秒数（`0–60` 秒）** 以及已在源邮局授权的 **`Send-As` 发件别名**。
+
+### SimpleLogin 与 Addy.io 隐私中继别名（`设置 -> 隐私别名`）
+- 填入你的 **SimpleLogin** 或 **Addy.io** API Token（经 `KeyRing` 加密存储），即可在写信窗口一键生成一次性中继邮箱别名，随时停用泄露垃圾邮件的单个别名并记录用途备注。
+
+---
+
+## 5. 历史邮件归档导入与 GDPR 全量打包导出
+
+### 导入 `.eml` / `.mbox` / `.zip` 归档（`POST /api/v1/account/import`）
+1. 打开 **设置 -> 邮箱账号 -> 导入历史邮件**，选择目标邮箱与文件夹。
+2. 上传 `.eml` 单封邮件、Google Takeout / Thunderbird 导出的 `.mbox` 文件或 `.zip` 压缩包：
+   - **单次上限**：最大 **`256 MiB`**、最多 **`2,000` 封邮件**（每 10 分钟限 5 次；请确保 Nginx/Caddy 反代已配置 `client_max_body_size 260m`）。
+   - 相同 `Message-ID` 的邮件与相同 `SHA-256` 的附件会自动去重，不重复占用空间。
+
+### 导出完整个人数据归档（`GET /api/v1/account/export`）
+1. 打开 **设置 -> 安全 -> 导出账户数据** 并完成 **Step-Up 二次验证**。
+2. 浏览器将直接下载标准 `.zip` 归档包，内含：
+   - `mail.mbox` —— 标准 RFC 4155 格式的全量邮件原文
+   - `messages_metadata.json` —— 文件夹、标签、已读/星标状态及线程私密备注
+   - `contacts.json` —— 通讯录与自动收集的常用联系人
+   - `manifest.json` —— 导出时间、版本号与数据统计清单

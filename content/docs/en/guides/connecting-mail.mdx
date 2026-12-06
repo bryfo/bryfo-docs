@@ -1,28 +1,76 @@
 ---
-title: Connecting Mailboxes & Import
-description: Connect Gmail, Outlook, NetEase 163, QQ, LarkSuite, iCloud, custom IMAP/SMTP, or managed domain mailboxes.
+title: Connecting Mailboxes, Provider Matrix & Archive Import
+description: Exact IMAP/SMTP presets, App Password & authorization code setup for Gmail, Outlook, NetEase 163, QQ, LarkSuite & iCloud, sync troubleshooting, aliases, and MBOX/ZIP import.
 ---
 
-Open **Settings (`⌘K` → Settings → Accounts)** or click **Add Account** in the left sidebar to connect multiple email accounts into a unified inbox.
+Open **Settings (`Cmd/Ctrl + K` -> Settings -> Accounts)** or click **Add Account** in the left sidebar to connect external or managed mailboxes. Every mailbox credential and OAuth refresh token is encrypted at rest using AES-256-GCM (`KeyRing`) and never returned in API responses.
 
-## Connection Methods
+---
 
-| Method | Supported Providers | Notes |
-| :--- | :--- | :--- |
-| **OAuth 2.0 (`XOAUTH2`)** | Google (`Gmail` / Workspace), Microsoft (`Outlook` / Microsoft 365) | One-click authorization when enabled in `/admin/security`. Refresh tokens are encrypted via `KeyRing` and rotated under distributed Valkey locks. |
-| **Built-In Presets** | `Gmail`, `Outlook`, `LarkSuite`, `QQ Mail`, `NetEase 163 Mail`, `iCloud Mail` | Pre-fills TLS/STARTTLS ports (`993`, `465`, `587`) and `server_saves_sent` behavior. Always generate an app-specific password or client authorization code when 2FA is active. |
-| **Custom IMAP/SMTP** | Fastmail, Migadu, Purelymail, Poste.io, Dovecot/Postfix, Proton Bridge (LAN in `self_hosted`) | Supports implicit `TLS` and `STARTTLS`. Protected against SSRF and DNS rebinding by `netguard`. |
-| **Managed Domain Mailboxes** | Domains hosted on `/admin/mailserver` (`Stalwart v1.2.1`) | Self-claim an `@your-domain.example` address directly inside **Add Account** when `self_claim` domains are enabled. |
+## 1. Provider Configuration & Authorization Code Matrix
 
-<Callout title="Troubleshooting NetEase 163 / 126 Mail (Unsafe Login)">
-NetEase Coremail allows `IMAP LOGIN` and `SMTP` submission while blocking `SELECT INBOX` if security checks trigger. In 163 webmail **Settings → POP3/SMTP/IMAP**:
-1. Enable **IMAP/SMTP** and use the generated **Client Authorization Password** (never your web login password);
-2. Change **Sync Range** from *Last 30 days* to **All**;
-3. If `Unsafe Login` appears on the sidebar warning badge, approve the new server IP inside NetEase Security Center.
+| Provider | Method | IMAP Host & Port | SMTP Host & Port | `server_saves_sent` | How to Generate Credential |
+| :--- | :--- | :--- | :--- | :---: | :--- |
+| **Gmail / Google Workspace** | **Google OAuth** *(recommended)* or Preset | `imap.gmail.com` · `993` (`tls`) | `smtp.gmail.com` · `465` (`tls`) | `true` | Click **Connect with Google**; or enable 2-Step Verification at `myaccount.google.com/apppasswords` and create a **16-char App Password**. |
+| **Outlook / Microsoft 365** | **Microsoft OAuth** *(recommended)* | `outlook.office365.com` · `993` (`tls`) | `smtp.office365.com` · `587` (`starttls`) | `true` | Microsoft disables basic password IMAP for most accounts — use **Connect with Microsoft** (`XOAUTH2`). |
+| **NetEase 163 / 126 Mail** | Built-in `netease163` Preset | `imap.163.com` · `993` (`tls`) *(or `imap.126.com`)* | `smtp.163.com` · `465` (`tls`) *(or `smtp.126.com`)* | `true` | In 163 Webmail **Settings -> POP3/SMTP/IMAP**, enable **IMAP/SMTP**, generate a **Client Authorization Password**, and set **Sync Range to "All"** (default often limits to last 30 days). |
+| **QQ Mail / Foxmail** | Built-in `qq` Preset | `imap.qq.com` · `993` (`tls`) | `smtp.qq.com` · `465` (`tls`) | `false` | In QQ Webmail **Settings -> Accounts**, turn on **IMAP/SMTP service**, copy the **16-char Authorization Code**, and set **Receive Options to "All"**. |
+| **LarkSuite / Feishu Mail** | Built-in `larksuite` Preset | `imap.larksuite.com` · `993` (`tls`) *(Feishu CN: `imap.feishu.cn`)* | `smtp.larksuite.com` · `465` (`tls`) *(Feishu CN: `smtp.feishu.cn`)* | `true` | In Lark Mail web **Settings -> Third-Party Email Client**, enable IMAP/SMTP and generate a dedicated client password; username is your full work email. |
+| **iCloud Mail** | Built-in `icloud` Preset | `imap.mail.me.com` · `993` (`tls`) | `smtp.mail.me.com` · `587` (`starttls`) | `true` | Sign in to `appleid.apple.com` -> **Sign-In and Security -> App-Specific Passwords**; username is your primary `@icloud.com` / Apple ID email. |
+| **Fastmail** | Custom IMAP/SMTP | `imap.fastmail.com` · `993` (`tls`) | `smtp.fastmail.com` · `465` (`tls`) | `true` | Create a scoped `IMAP` + `SMTP` App Password in Fastmail **Settings -> Privacy & Security -> Integrations**. |
+| **Proton Mail Bridge** *(Self-Hosted LAN only)* | Custom IMAP/SMTP | Bridge LAN IP · `1143` (`starttls`) | Bridge LAN IP · `1025` (`starttls`) | `true` | Requires `DEPLOYMENT_MODE=self_hosted` (`MAIL_ALLOW_PRIVATE_SERVERS=true`) and valid TLS cert trust inside container. |
+
+<Callout title="What Does server_saves_sent Do?" type="info">
+Providers like Gmail, Outlook, and NetEase 163 automatically copy every SMTP-sent message into your `Sent` folder on the server (`server_saves_sent = true`), so Bryfo skips running a redundant `IMAP APPEND` that would create duplicate sent messages. Providers like QQ Mail and standard Dovecot/Postfix setups (`server_saves_sent = false`) rely on Bryfo to `APPEND` sent MIME messages into `Sent`.
 </Callout>
 
-## Signatures, Relay Aliases & Archive Import
+---
 
-- **Per-Account Profiles**: Customize display names, color badges, HTML/plain-text signatures, `Send-As` aliases, and **Undo Send** buffer (`0–60` seconds, default `8s`).
-- **SimpleLogin & Addy.io**: Save your relay API key under **Settings → Accounts** to mint disposable privacy aliases inside the composer.
-- **Historical Archive Import (`POST /api/v1/account/import`)**: Upload `.eml`, `.mbox`, or `.zip` archives (`<= 256 MiB`, up to `2,000` messages per upload) with automatic SHA-256 attachment deduplication.
+## 2. Mailbox Connection & Sync Troubleshooting
+
+| Issue / Error Message | Cause | Solution |
+| :--- | :--- | :--- |
+| NetEase 163 error: **`Unsafe Login. Please contact kefu@188.com`** | NetEase blocks IMAP logins from unfamiliar server IPs or clients missing RFC 2971 `IMAP ID` | Bryfo automatically sends RFC 2971 `IMAP ID` on `163.com`/`126.com`/`yeah.net`; open the security SMS/email from NetEase or `reg.163.com` and approve new-IP client login, then click **Sync Now** |
+| Only the last 30 days of QQ or 163 emails appear | Upstream webmail defaults IMAP folder exposure to "Last 30 days" | Change **IMAP Receive Range -> All** in QQ / 163 webmail settings, then click **Backfill Historical Mail** in Bryfo `Settings -> Accounts` |
+| Account connects & sends mail, but **Inbox pulls 0 messages** and sent messages stay in **Drafts** | Self-hosted Docker `/data/blobs` was mounted as a `root`-owned host folder instead of named volume `mail-blobs`, causing `permission denied` on blob writes | Run `docker compose exec -u 0 app chown -R bryfo:bryfo /data/blobs` on the server, then click **Sync Now** |
+| `AUTHENTICATIONFAILED` on Gmail / QQ / 163 / iCloud | You entered your web login password instead of an App Password / Authorization Code | Generate a dedicated App Password / Client Authorization Code and update the account in `Settings -> Accounts` |
+| Private IP (`192.168.x.x` / `10.x.x.x`) rejected by `netguard` | `DEPLOYMENT_MODE=cloud` hard-blocks RFC 1918 / loopback mail servers to prevent multi-tenant SSRF | Private LAN mail servers are supported exclusively in `DEPLOYMENT_MODE=self_hosted` |
+
+---
+
+## 3. Managed Domain Mailboxes (`@your-domain`)
+
+When your administrator enables Stalwart managed domains (`/admin/mailserver`) with `allocation_mode = "self_claim"`:
+
+1. Open **Add Account -> Claim a Domain Mailbox**, pick an available domain, and enter your desired `localpart` (`1–64` lowercase ASCII characters `a-z`, `0-9`, `.`, `_`, `-`; no consecutive `..` or reserved prefixes like `admin` / `postmaster`).
+2. Bryfo provisions the mailbox over JMAP (`202 Accepted`) and connects it to your workspace automatically — no IMAP/SMTP hostnames or passwords to copy.
+3. *(Self-hosted only, if permitted by admin)* To use the same mailbox in Apple Mail or Thunderbird, open **Settings -> Accounts -> External Client Password** (requires `X-Bryfo-Step-Up`) to mint a one-time `AppPassword`.
+
+---
+
+## 4. Per-Account Profiles, `Send-As` & Disposable Relay Aliases
+
+### Signatures, Color Badges & `Send-As` Aliases (`Settings -> Accounts`)
+- Assign each mailbox a distinct **color dot**, **sender display name**, **rich HTML/text signature**, **Undo Send delay (`0–60s`)**, and custom **`Send-As` alias addresses** (verified on your upstream SMTP server).
+
+### SimpleLogin & Addy.io Disposable Privacy Aliases (`Settings -> Accounts / Privacy`)
+- Save your **SimpleLogin** or **Addy.io** API token (`PUT /api/v1/aliases/provider`, encrypted with `KeyRing`).
+- Generate fresh disposable relay aliases on the fly from the composer or `Settings`, toggle aliases active/inactive, and attach notes tracking which website each alias was created for.
+
+---
+
+## 5. Historical Mail Import & Portable GDPR Export
+
+### Importing `.eml`, `.mbox`, or `.zip` Archives (`POST /api/v1/account/import`)
+1. Open **Settings -> Accounts -> Import Mail Archive** and select the target mailbox folder.
+2. Upload a `.eml`, `.mbox` (Google Takeout / Thunderbird), or `.zip` bundle:
+   - **Limits**: Up to **`256 MiB`** and **`2,000` messages** per upload (`5` imports per `10` minutes; ensure your Nginx/Caddy reverse proxy sets `client_max_body_size 260m`).
+   - Duplicate messages (matching `Message-ID`) and identical attachments (matching `SHA-256`) are deduplicated automatically.
+
+### Exporting Your Complete Data Archive (`GET /api/v1/account/export`)
+1. Open **Settings -> Security -> Export Account Data** and complete **Step-Up Verification** (`X-Bryfo-Step-Up`).
+2. Bryfo streams a standards-compliant `.zip` archive containing:
+   - `mail.mbox` — All synced messages in standard RFC 4155 MBOX format
+   - `messages_metadata.json` — Folders, labels, read/star states, and private thread notes
+   - `contacts.json` — Saved and auto-collected address book contacts
+   - `manifest.json` — Export timestamp, schema version, and item counts

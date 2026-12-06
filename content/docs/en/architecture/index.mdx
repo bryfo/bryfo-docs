@@ -1,19 +1,59 @@
 ---
-title: System Topology, Storage & Hybrid RAG
-description: Single-binary Go + React architecture, bounded IMAP streaming, SHA-256 blob deduplication, and RRF vector search.
+title: System Topology, Process Modes & Core Data Flows
+description: Deep dive into Bryfo's Go 1.26 single-binary package map, bounded IMAP fetchCmd.Next() sync, RFC 2046 send pipeline, SHA-256 two-phase GC, and RRF hybrid search.
 ---
 
-## Layered Backend & Frontend Architecture
+Bryfo is engineered as a **single Go 1.26 binary (`backend/cmd/bryfo`)** serving an embedded **React 19 + HeroUI v3 PWA (`web/`)**, backed by **PostgreSQL 17 (`pgvector` + `pg_trgm`)**, **Valkey 8 (`Asynq`)**, and content-addressed local or S3-compatible object storage.
 
-- **Go Single Binary (`backend/cmd/bryfo`)**: Thin HTTP/SSE/MCP handlers in `internal/api/` delegate domain invariants and PostgreSQL transactions to `auth`, `mail`, `ai`, `privacy`, `storage`, `billing`, `mcp`, `netguard`, `ops`, `queue`, `settings`, and `crypto`.
-- **Frontend Feature Isolation (`web/src/`)**: Non-admin workspaces (`features/mail`, `features/auth`, `features/billing`) never import `features/admin`, keeping `/admin/*`, `admin.json`, and `recharts` isolated inside lazy-loaded admin chunks.
+---
 
-## Bounded IMAP Ingest & Tiered `IDLE`
+## 1. Backend Package Map (`backend/internal/`)
 
-- **Zero `fetchCmd.Collect()` OOMs**: Messages stream one by one via `fetchCmd.Next()` with a **`35 MiB` per-message cap** (`64 KiB` header/summary fallback for oversized messages) and automatic rollback blob cleanup if a DB transaction aborts.
-- **Resilient `IDLEManager`**: Renews IMAP `IDLE` every **25 minutes** per RFC 2177, resets backoff upon reconnect, clears stale UID maps on `UIDVALIDITY` changes, and tiers `cloud` connections via Valkey `user:active:<uid>` windows.
+HTTP handlers inside `internal/api/` remain thin request/response adapters; all database transactions, locks, credit deductions, and protocol state machines live inside high-cohesion domain packages:
 
-## Content-Addressable Storage & Hybrid RRF Search
+| Package | Architectural Responsibility |
+| :--- | :--- |
+| `config/` | Loads `.env` / `../deploy/.env`, URL-encodes `PG*` DSNs, derives `SESSION_SECRET` via HKDF-SHA256, and applies `DEPLOYMENT_MODE` defaults |
+| `db/` | `pgxpool` management (`DB_MAX_CONNS`), embedded SQL migrations `0001`–`0019` under `pg_advisory_lock(7418529630147)` with SHA-256 checksum checks |
+| `crypto/` | Argon2id (`t=3, m=64MiB, p=2`) password hashing, versioned AES-256-GCM `KeyRing`, and online `bryfo rotate-keys` across 5 DB tables + 2 Valkey namespaces |
+| `auth/` | `bryfo_session` lifecycle, `EnsureBootstrapAdmin`, dual IP/email rate limiters (with bounded in-memory fallback), TOTP anti-replay, OIDC + 2FA challenge, `X-Bryfo-Step-Up`, and 5-way containment |
+| `netguard/` | Pre-dial DNS resolution, private/metadata CIDR rejection, literal-IP socket dialing, 3-hop redirect re-validation, and unconditional `ForcePublicOnly` BYOK dialer |
+| `mail/` | Encapsulated `go-imap/v2` streaming sync (`fetchCmd.Next()`), 25m RFC 2177 `IDLE` + `cloud` tiering, distributed XOAUTH2 lock (`lock:oauth:<id>`), `enmime/v2` CJK transcoding, and RFC 2046 outbound send/undo/schedule |
+| `mailserver/` | Stalwart v1.2.1 JMAP control plane, 5-record DNS verifier, plan entitlement sync, and durable `mailserver_cleanup_tasks` worker |
+| `storage/` | Content-addressable SHA-256 `LocalStore` (`ProbeDirWritable`), AWS SDK v2 S3/R2 adapter, hot-swappable `DynamicStore`, `> 2 MiB` IMAP on-demand cache, and two-phase tombstone GC |
+| `privacy/` | 7 RE2 + checksum/context PII detectors, append-only `UserPrivacyOverlay`, encrypted Valkey `privacy:sess:*` surrogate maps, `UnmaskJSON`/`MaskJSON` Magpie bridge, and digit-boundary `StreamUnmasker` |
+| `ai/` | `pg_trgm` + `pgvector` (`vector`/`halfvec`) RRF (`k=60`) hybrid search, 6-round Magpie tool loop, writing-style learner, plain-English rule compiler, pre-drafts, and twice-daily AI Briefs |
+| `mcp/` & `tools/` | Streamable HTTP `/mcp` (`bryfo-mail` v0.2.0, 12 tools), 4 capability scopes, `<untrusted_email_content>` isolation, and 15m `mcp_pending_actions` human approval |
+| `billing/` | Integer minor-unit `CNY`/`USD` plans & packages, `SELECT ... FOR UPDATE` dual-pool ledger (`credit_buckets` -> `paid_credits`), `shopspring/decimal` proration, and fail-closed webhooks |
+| `sse/`, `queue/`, `settings/`, `ops/` | 25s heartbeat SSE Hub + 50-event Valkey backlog, Asynq (`critical:6, default:3, low:1`), Valkey Pub/Sub hot settings, `/healthz`, `/readyz`, and `bryfo_*` Prometheus metrics |
 
-- **SHA-256 Deduplication (`blob_objects`)**: Local and S3/R2 blobs deduplicate across messages at `sha256/<2>/<2>/<sha256>` with reference counting and a 6-hour two-phase tombstone GC sweep (`zeroed_at` + 1-hour grace window + `FOR UPDATE SKIP LOCKED`).
-- **Reciprocal Rank Fusion (`k=60`)**: Merges PostgreSQL `pg_trgm` lexical hits with `pgvector` cosine similarity (`vector` HNSW up to `2000` dims; automatic `halfvec` HNSW for `2001–4000` dims).
+---
+
+## 2. Mail Sync, Bounded Memory & Cloud-Tiered `IDLE`
+
+1. **Zero-OOM Streaming Hydration**: Workers **never** call `fetchCmd.Collect()`. Messages stream one by one via `fetchCmd.Next()` with a strict **`35 MiB`** per-message ceiling, deduplicated idempotently by `(account_id, folder, uid)` and `Message-ID` (with rollback cleanup if a DB transaction aborts).
+2. **`UIDVALIDITY` Reset & Distributed Locks**: If an upstream IMAP folder resets `UIDVALIDITY`, stale UID mappings are purged immediately before resyncing. OAuth2 token refreshes acquire `lock:oauth:<accountID>` in Valkey (re-reading DB post-lock), and incremental sync + `BackfillAccount` share a single per-account distributed lock.
+3. **RFC 2177 `IDLE` & Cloud Active Tiering**: Connections renew `IDLE` via `DONE` every **`25` minutes** and reset exponential backoff immediately upon reconnect. In `cloud` mode, Valkey `user:active:<uid>` keys (`30m` default window) keep live `IDLE` sockets open for active users while transitioning idle accounts to scheduled Asynq polling (`15m` default).
+4. **Virtual `\All` Optimization & Attachment Extraction**: Virtual `[Gmail]/All Mail` folders (`is_all_mail`) skip redundant bulk ingestion when dedicated `Inbox`/`Sent` folders exist. Non-inline local attachments `<= 2 MiB` undergo bounded pure-Go text extraction (`8 MiB` zip-bomb cap, `4,000` runes/message) into `attachments.extracted_text` and `messages.search_text`.
+
+---
+
+## 3. Outbound Send, Undo Queue & Scheduled Delivery
+
+- **Unified Domain Guard**: Instant sends, Undo Send (`undo_seconds <= 60s`), Scheduled Send (`messages.schedule_token`), Calendar RSVP (`METHOD:REPLY`), and MCP `send_email` all pass through `mail.Service`'s unified outbound guard (`outbound_smtp_paused`, `emergency_read_only`, quota checks, and atomic `send_status = 'sending'` claim preventing `409 DRAFT_ALREADY_SENDING` double-sends).
+- **RFC 2046 MIME Serialization**: `multipart/alternative` messages serialize `text/plain` strictly before `text/html` for maximum standards compliance. Even if local `blobs.Put` encounters a degraded storage error after SMTP succeeds, the database still transitions `is_draft = FALSE, send_status = 'sent'` so delivered mail is never falsely left as an unsent draft.
+
+---
+
+## 4. Content-Addressable Blob Dedup, On-Demand Cache & Two-Phase GC
+
+- **SHA-256 Deduplication**: Every stored MIME raw body and attachment maps to `sha256/<2>/<2>/<sha256>` in `blob_objects` (`ref_count`, clearing `zeroed_at` whenever re-referenced).
+- **Cloud On-Demand Streaming**: When `STORAGE_ONDEMAND_THRESHOLD_BYTES > 0` (`2 MiB` default in `cloud`), oversized attachments persist metadata + `imap_uid`/`imap_part_spec` (`stored_remotely = true`) and stream on demand from origin IMAP (`<= 35 MiB`) into a **7-day ephemeral cache**.
+- **Two-Phase Tombstone Garbage Collection**: Decrementing `ref_count` to `0` stamps `zeroed_at = NOW()` instead of unlinking objects inside live user transactions. Every **6 hours** (`0 */6 * * *` on the `low` queue, or manually via `POST /api/v1/admin/infra/gc`), `SweepZeroedBlobs` uses `FOR UPDATE SKIP LOCKED` + PostgreSQL savepoints after a **1-hour grace window** to delete unreferenced blobs, reconcile `ref_count`s, and purge `> 24h` orphans / `> 1h` `.tmp-*` partial uploads.
+
+---
+
+## 5. Hybrid RRF Search & Anti-Indexing Protection
+
+- **Adaptive `pgvector` HNSW**: Dimensions `<= 2000` build standard `vector` HNSW indexes; dimensions `2001–4000` automatically build `halfvec` HNSW indexes (overcoming PostgreSQL's 2000-dim `vector` HNSW limit). Lexical `pg_trgm` and cosine HNSW results fuse via Reciprocal Rank Fusion (`k=60`, `1.2x` semantic weight).
+- **Decoupled App Anti-Indexing**: Every SPA HTML response carries `X-Robots-Tag: noindex, nofollow`, and `/robots.txt` disallows `/` so internet-reachable self-hosted instances are never indexed by search engines or AI crawlers.

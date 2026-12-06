@@ -1,16 +1,59 @@
 ---
-title: Commercial Ledger & Dual-Currency Economics
-description: Integer minor-unit USD/CNY pricing, append-only dual-pool credit_ledger, fail-closed webhooks, and on-demand IMAP caching.
+title: Dual-Currency Billing, Dual-Pool Ledger & /admin Isolation
+description: Commercial cloud architecture (DEPLOYMENT_MODE=cloud), integer minor-unit CNY/USD pricing, SELECT FOR UPDATE dual-pool credit settlement, fail-closed webhooks, and lazy /admin chunks.
 ---
 
-## Exact Integer Accounting & Dual-Pool Credits
+Bryfo ships its entire single-tenant `self_hosted` and multi-tenant `cloud` commercial stack in **one 100% MIT open-source repository and container image**, toggled cleanly via `DEPLOYMENT_MODE=self_hosted | cloud`.
 
-- **Zero Floating-Point Money**: Currency minor units (`USD` cents, `CNY` fen) and AI credits use `int64` across PostgreSQL, Go, and JSON, paired with `shopspring/decimal` ceiling rounding and `min_charge_credits` for token-to-credit conversion.
-- **Append-Only `credit_ledger` & Concurrency Slots**:
-  - Historical ledger rows are never updated or deleted; refunds write compensating entries guarded by unique `idempotency_key` values (`ai:<requestID>`, `order:<orderNo>`, `redeem:<code>:<userID>`).
-  - AI streams pre-check `available >= min_charge_credits` (`402 INSUFFICIENT_CREDITS`), acquire a bounded Valkey slot (`lock:ai:slot:<uid>`, max 2 concurrent streams), and settle inside a single `SELECT ... FOR UPDATE` transaction deducting expiring `credit_buckets` (`expires_at ASC`) before permanent `paid_credits`.
+---
 
-## Fail-Closed Webhooks & Storage Economics
+## 1. Dual-Mode Architectural Matrix
 
-- **Signed Asynchronous Fulfillment Only**: Browser `return_url` redirects never grant entitlements. Only verified webhooks (`/api/v1/webhooks/stripe`, `/api/v1/payments/callback/{provider}`) or Step-Up audited admin fulfillment transition `pending → paid` under `FOR UPDATE`, asserting exact amount, currency, and proration preconditions (`409 PRORATION_STATE_CHANGED`).
-- **On-Demand Large Attachments (`cloud`)**: Attachments above `STORAGE_ONDEMAND_THRESHOLD_BYTES` (`2 MiB`) record metadata + `imap_uid`/`imap_part_spec` (`stored_remotely = true`) and stream from upstream IMAP on demand (`<= 35 MiB`) into a 7-day ephemeral cache.
+| Domain | `DEPLOYMENT_MODE=self_hosted` *(Default)* | `DEPLOYMENT_MODE=cloud` *(Commercial Multi-Tenant)* |
+| :--- | :--- | :--- |
+| **Onboarding** | Invite code (`open_registration = false`) or OIDC SSO | Open self-registration + 6-digit SMTP code + Cloudflare Turnstile |
+| **Billing & Plans** | Disabled (`BILLING_ENABLED=false`) | Enabled (`Free` / `Pro` / `Ultra` + custom slugs in `USD` & `CNY`) |
+| **Site AI Metering** | Unmetered local/admin model pool | Exact `shopspring/decimal` token-to-credit billing + monthly free classifications |
+| **User BYOK** | Available to all users (`ForcePublicOnly`) | **0 platform credits** (`allow_byok` plan entitlement, `ForcePublicOnly`) |
+| **Storage Economics** | `local` (`/data/blobs`) or S3; eager attachment storage | Cloudflare R2 / S3 + SHA-256 cross-tenant dedup + `> 2 MiB` IMAP on-demand 7d cache |
+| **IMAP `IDLE`** | Persistent per-account `IDLE` sockets | `30m` active-window `IDLE` (`user:active:<uid>`) + `15m` offline Asynq polling |
+
+---
+
+## 2. Integer Minor-Unit Precision & Default Plan Tiers
+
+- **Zero `float64` Money or Credits**: Every price (`CNY` fen & `USD` cents) and credit balance uses `int64` (`BIGINT` in PostgreSQL), paired with `github.com/shopspring/decimal` ceiling rounding and `min_charge_credits` floors for token-to-credit conversion and upgrade proration (`POST /api/v1/billing/plan/preview`).
+- **Built-In Route B Default Plans (`0016` migration, customizable in `/admin/plans`)**:
+
+| Tier | USD Price | CNY Price | Mailboxes | Storage | Monthly Bonus Credits | Key Entitlements |
+| :--- | :--- | :--- | :---: | :---: | :---: | :--- |
+| **`free`** | `$0` | `¥0` | `5` | `1 GiB` | `200` | `allow_byok = true` |
+| **`pro`** | `$2/mo` (`$15/yr`) | `¥5/mo` (`¥48/yr`) | `15` | `10 GiB` | `600` | `+ allow_mcp = true`, `+ allow_personal_privacy = true` |
+| **`ultra`** | `$4/mo` (`$39/yr`) | `¥15/mo` (`¥148/yr`) | `50` | `50 GiB` | `2,000` | Full entitlements & expanded backfill |
+
+---
+
+## 3. Append-Only Ledger & Dual-Pool Concurrency Settlement
+
+1. **Two Distinct Credit Pools (`credit_wallets` + `credit_buckets`)**:
+   - **Expiring Bonus Pool (`credit_buckets`)**: Monthly plan grants, promotional batches, and redeem codes with explicit `expires_at` timestamps.
+   - **Permanent Paid Pool (`credit_wallets.paid_credits`)**: Purchased top-up packs that never expire.
+2. **Zero-Overdraft Concurrent Deduction**:
+   - Pre-flight check verifies `available >= min_charge_credits` (returning `402 INSUFFICIENT_CREDITS` immediately if depleted) and acquires a short-TTL Valkey concurrency slot (`lock:ai:slot:<uid>`, max **2 concurrent streams** per user).
+   - Upon stream completion, settlement runs inside a single PostgreSQL `SELECT ... FOR UPDATE` transaction: **consuming `credit_buckets` ordered by `expires_at ASC` first, then `paid_credits`**, and appending an immutable row to `credit_ledger` with `idempotency_key = "ai:" + requestID` (`credit_ledger` rows are never updated or deleted; refunds write compensating entries).
+
+---
+
+## 4. Fail-Closed Webhooks, Proration Guards & Local Refund Rollback
+
+- **Never Fulfill on Browser Redirects**: Orders transition `pending -> paid` exclusively through cryptographically verified webhooks (`Stripe-Signature`, Alipay RSA2, WeChat Pay V3 platform certificate map, EPay HMAC) or Step-Up audited Admin Manual Fulfill (`idempotency_key = "order:" + orderNo`).
+- **Upgrade Proration Precondition Check**: Checkout locks `expected_from_plan_id` and `expected_period_end` on `payment_orders`; if concurrent state drift occurs before settlement, fulfillment rejects with `409 PRORATION_STATE_CHANGED`.
+- **Subscription Delinquency Grace**: Past-due subscriptions enter a **3-day read-only grace period** before downgrading entitlements.
+- **Snapshot Refund Rollback**: `POST /api/v1/admin/orders/{order_no}/refund` claws back granted credits and restores the pre-upgrade subscription from `prev_plan_snapshot` locally while requiring operators to execute the actual monetary refund in the upstream payment dashboard.
+
+---
+
+## 5. Physical `/admin/*` Chunk Isolation & Permissive Dependency Policy
+
+- **Zero Admin Bytes for Regular Users**: `react-router` v7 + `React.lazy` physically splits `/admin/*` views, `admin.json` locales, and `recharts` into isolated chunks, enforced by a strict one-way import boundary (`features/{mail,auth,billing}` never import from `features/admin`). In `self_hosted` mode (`BILLING_ENABLED=false`), `/admin/plans` and `/admin/orders` are both hidden in the UI and rejected on the backend.
+- **100% MIT-Compatible Dependencies**: Every commercial and protocol dependency uses permissive open-source licenses (`aws-sdk-go-v2` Apache-2.0, `go-pay/gopay` Apache-2.0, `shopspring/decimal` MIT, `prometheus/client_golang` Apache-2.0, `react-router` MIT, `@heroui/react` MIT, `@tiptap/*` MIT, `recharts` MIT).

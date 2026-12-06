@@ -1,44 +1,170 @@
 ---
-title: HTTP Conventions, CSRF, Step-Up & Error Codes
-description: Authentication cookies, X-Bryfo-Step-Up elevation, CSRF checks, Redis rate limits, and structured JSON errors.
+title: Complete HTTP REST API Reference (/api/v1)
+description: Authentication cookies, X-Bryfo-Step-Up headers, CSRF rules, Redis rate limits, structured error codes, and the complete catalog of ~90 Bryfo REST endpoints.
 ---
 
 - **Application REST Prefix**: `/api/v1`
-- **Streamable HTTP MCP**: `/mcp` (and `/mcp/*`)
-- **Probes & Telemetry**: `/healthz`, `/readyz`, `/robots.txt`, `/metrics`
+- **Streamable HTTP MCP Endpoint**: `/mcp` (and `/mcp/*`)
+- **Infrastructure Probes & Metrics**: `/healthz`, `/readyz`, `/robots.txt`, `/metrics`
 
-## Authentication & Headers
+> Looking for interactive request/response playgrounds? Jump to the generated OpenAPI pages under **`api/rest/*`** in the left sidebar.
 
-| Header / Cookie | Scope | Behavior |
+---
+
+## 1. Authentication, Headers, CSRF & Payload Caps
+
+### Session Cookies, Tokens & Custom Headers
+
+| Mechanism | Wire Name | Behavior |
 | :--- | :--- | :--- |
-| `Cookie: bryfo_session` | Web & `/api/v1` | `HttpOnly`, `SameSite=Lax`, 7-day sliding TTL / 30-day cap (`Secure` when `COOKIE_SECURE=true`) |
-| `X-Bryfo-Step-Up: <token>` | High-risk user & `/admin/*` mutations | 10-minute session-bound token minted by `POST /api/v1/auth/step-up` (5-fail lockout per `(user, IP)`) |
-| `Authorization: Bearer <token>` | `/mcp` & `/metrics` | Scoped MCP token (`/api/v1/mcp/tokens`) or Prometheus `METRICS_TOKEN` |
-| `X-Bryfo-Timezone` | `/api/v1` | Client IANA timezone (`America/New_York`, `Asia/Shanghai`) for localized briefs & scheduling |
+| **Web Session Cookie** | `bryfo_session` | `HttpOnly`, `SameSite=Lax`, 7-day sliding TTL (`30`-day absolute max age), `Secure` auto-enabled when `APP_PUBLIC_URL` starts with `https://`. Re-authenticating rotates and revokes any prior cookie. |
+| **Step-Up Header** | `X-Bryfo-Step-Up: <token>` | Session-bound 10-minute elevation token minted by `POST /api/v1/auth/step-up` (5 failed attempts within 15m lock out `(user, IP)` for 15m). |
+| **Client Timezone** | `X-Bryfo-Timezone` | IANA timezone identifier (e.g. `Asia/Shanghai`, `America/New_York`) for AI Brief scheduling and notifications. |
+| **Locale Negotiation** | `Accept-Language` | `en` (default fallback) or `zh-CN` for localized error messages and transactional emails. |
+| **Build Skew Headers** | `X-Bryfo-Web-Build`, `X-Bryfo-Web-Target-Since` | Allows the PWA to detect frontend/backend version skew smoothly. |
+| **MCP Bearer Token** | `Authorization: Bearer bry_...` | Authenticates `/mcp` (`120 req/min` per token; legacy `inl_` tokens remain accepted). |
+| **Metrics Token** | `Authorization: Bearer <METRICS_TOKEN>` | Authenticates Prometheus scrapes on `GET /metrics` (Admin `bryfo_session` also accepted). |
 
-## CSRF, Payload Caps & Error Envelope
+### CSRF, Anti-Indexing & Body Limits
 
-- Mutating cookie-authenticated requests (`POST`, `PUT`, `PATCH`, `DELETE`) reject `Sec-Fetch-Site: cross-site` and validate `Origin` / `Referer` against `APP_PUBLIC_URL`.
-- JSON bodies are capped at **`2 MiB`** (`JSONBodyLimitMiddleware`); multipart archive imports (`/api/v1/account/import`) cap at **`256 MiB`** and `2,000` messages.
-- Failing responses always serialize a structured JSON envelope (`Accept-Language` selects `en` or `zh-CN` fallback strings):
+- **CSRF Protection (`CSRFMiddleware`)**: Enforced on all cookie-authenticated `POST`, `PUT`, `PATCH`, and `DELETE` requests — rejects `Sec-Fetch-Site: cross-site` and verifies `Origin` / `Referer` against `APP_PUBLIC_URL`.
+  - **Exempt Routes** (authenticated via cryptographic webhook signatures or Bearer tokens): `/healthz`, `/readyz`, `/mcp`, `/mcp/*`, `/api/v1/payments/callback/*`, `/api/v1/webhooks/stripe`.
+- **Body Size Caps**: JSON payloads are capped at **`2 MiB`** (`JSONBodyLimitMiddleware`); multipart `POST /api/v1/account/import` streams are capped at **`256 MiB`** and **`2,000` messages**.
+- **Anti-Indexing**: SPA HTML responses emit `X-Robots-Tag: noindex, nofollow`, and `GET /robots.txt` serves `User-agent: *\nDisallow: /`. Unknown `/api/*`, `/mcp/*`, and hidden `/.` paths return real `HTTP 404` JSON/text responses (never `200 index.html`).
+
+---
+
+## 2. Uniform Error Envelope & Machine Codes
+
+Every error response uses `json.NewEncoder`:
 
 ```json
 {
-  "code": "INSUFFICIENT_CREDITS",
-  "error": "Insufficient AI credits to complete this request.",
-  "details": {
-    "required": 2
-  }
+  "code": "STEP_UP_REQUIRED",
+  "error": "Step-up verification is required for this action",
+  "details": {}
 }
 ```
 
-### Common Machine Error Codes
-
 | HTTP | `code` | Trigger |
+| :---: | :--- | :--- |
+| `400` | `VALIDATION_ERROR` | Malformed field, invalid enum/UUID, or unknown JSON property |
+| `400` | `TOS_REQUIRED` | Missing Terms/Privacy consent during open `cloud` registration |
+| `400` | `TURNSTILE_FAILED` | Cloudflare Turnstile token missing or rejected |
+| `400` | `EMAIL_NOT_VERIFIED` | Registration email verification code invalid or expired |
+| `400` | `BYOK_SSRF_BLOCKED` | User BYOK `base_url` resolved to a non-public/loopback/metadata IP |
+| `400` | `API_KEY_REQUIRED_ON_ORIGIN_CHANGE` | Upstream URL origin changed without re-supplying the secret |
+| `400` | `INSUFFICIENT_SENT_SAMPLES` | Fewer than `3` sent messages available for `/ai/my-style/learn` |
+| `401` | `UNAUTHORIZED` | Missing, expired, or revoked `bryfo_session` / Bearer token |
+| `402` | `INSUFFICIENT_CREDITS` | Site AI wallet balance below `min_charge_credits` (`cloud` billing) |
+| `403` | `FORBIDDEN` / `INVALID_INVITE` | Insufficient role, or missing/exhausted invite code |
+| `403` | `IP_BLOCKED` / `EMAIL_DOMAIN_BLOCKED` | Blocked by `/admin/security` blocklist |
+| `403` | `STEP_UP_REQUIRED` | Missing or expired `X-Bryfo-Step-Up` header |
+| `403` | `STEP_UP_REAUTH_REQUIRED` | Non-2FA OIDC session older than `5` minutes attempting Step-Up |
+| `403` | `STORAGE_QUOTA_EXCEEDED` / `ACCOUNT_QUOTA_EXCEEDED` | Tenant plan quota reached |
+| `409` | `EMAIL_EXISTS` | Email address already registered |
+| `409` | `DRAFT_ALREADY_SENDING` | Concurrent duplicate send on the same draft |
+| `409` | `PRORATION_STATE_CHANGED` | Subscription changed concurrently during upgrade checkout |
+| `409` | `REFUND_INSUFFICIENT_CREDITS` | Granted credits already partially spent (pass `force: true` to clamp to `0`) |
+| `409` | `REINDEX_ALREADY_RUNNING` | Background `pgvector` reindex already active |
+| `429` | `RATE_LIMITED` | Endpoint or per-token Redis rate limit exceeded |
+| `503` | `EMERGENCY_READ_ONLY` | Site-wide circuit breaker active (`outbound_smtp_paused`, `ai_disabled`, `mcp_disabled` also return `503`) |
+
+---
+
+## 3. Redis Rate Limits
+
+| Scope / Endpoint | Limit |
+| :--- | :--- |
+| `POST /api/v1/auth/login` | `15 req / 1 min` per IP **and** `10 req / 5 min` per email SHA-256 |
+| `GET /api/v1/auth/oidc/start`, `/auth/oidc/callback`, `POST /api/v1/auth/oidc/totp` | `20 req / 1 min` per IP (`15 req / 1 min` + 5-fail cap on `/auth/oidc/totp`) |
+| `POST /api/v1/auth/register`, `/reset-password` | `10 req / 1 hr` per IP |
+| `POST /api/v1/auth/send-code`, `/forgot-password` | `10 req / 10 min` per IP **and** `5 req / 10 min` per email |
+| `POST /api/v1/auth/totp/{enable,disable,recovery-codes}`, `PATCH /auth/password` | `5 req / 10 min` per `(user, IP)` *(bounded in-memory fallback if Valkey is down)* |
+| `POST /api/v1/auth/step-up` | `10 req / 15 min` + 5-fail lockout per `(user, IP)` |
+| `GET /api/v1/account/export` / `POST /api/v1/account/import` | `3 req / 10 min` (export) · `5 req / 10 min` (import) |
+| `GET /api/v1/proxy/image` | `120 req / 1 min` |
+| `POST /api/v1/messages/send` / `POST /api/v1/attachments` | `20 req / 1 min` (send) · `30 req / 1 min` (upload) |
+| `POST /api/v1/subscriptions/bulk-unsubscribe` / `POST /api/v1/ai/my-style/learn` | `10 req / 10 min` |
+| `POST /api/v1/billing/redeem` / `POST /api/v1/billing/{orders,stripe/checkout}` | `5 req / 10 min` (redeem) · `10 req / 10 min` (checkout) |
+| AI completions (`/ai/classify`, `/ai/summarize/*`, `/ai/compose`, `/ai/rules/generate`, `/ai/conversations/{id}/messages`) | `30 req / 1 min` (`10 req / 10 min` on `/ai/digests/generate`) |
+| `ANY /mcp` & `/mcp/*` | `120 req / 1 min` per MCP token (`rl:mcp:<tokenID>`) |
+
+---
+
+## 4. Complete Endpoint Catalog
+
+### 4.1 Probes, Public Auth, OIDC & Webhooks
+
+| Method | Path | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/healthz` | Public | Fast process liveness check (also served on `WORKER_METRICS_ADDR`) |
+| `GET` | `/readyz` | Public | Readiness check validating PostgreSQL, Valkey, and non-shutdown state |
+| `GET` | `/robots.txt` | Public | Emits `User-agent: *\nDisallow: /` |
+| `GET` | `/metrics` | Bearer / Admin | Prometheus exposition metrics (`bryfo_*`) |
+| `GET` | `/api/v1/auth/providers` | Public | Enabled auth methods, `deployment_mode`, 5 circuit breakers, and `maintenance_banner` |
+| `GET` | `/api/v1/public/plans` | Public | Scrubbed plan catalog (`active_subscribers = 0`) when `BILLING_ENABLED=true` |
+| `POST` | `/api/v1/auth/login` | Public | Password (+ optional TOTP/recovery code) sign-in; sets `bryfo_session` |
+| `POST` | `/api/v1/auth/register` | Public | Creates account via invite code (`self_hosted`) or email code + Turnstile (`cloud`) |
+| `POST` | `/api/v1/auth/logout` | Cookie | Revokes session and clears `bryfo_session` |
+| `POST` | `/api/v1/auth/send-code` | Public | Sends 6-digit registration verification email |
+| `POST` | `/api/v1/auth/forgot-password` / `/reset-password` | Public | Dispatches and completes 6-digit password reset |
+| `GET` | `/api/v1/auth/oidc/start` / `/auth/oidc/callback` | Public | OIDC authorization redirect & callback (`?oidc_totp=<token>` when 2FA active) |
+| `POST` | `/api/v1/auth/oidc/totp` | Public | Completes 5-minute single-use `oidc_totp` 2FA challenge |
+| `GET` | `/api/v1/accounts/oauth/{provider}/callback` | Cookie | Completes `google` / `microsoft` Mail XOAUTH2 linking |
+| `ANY` | `/api/v1/payments/callback/{provider}` | Signed | CSRF-exempt webhook for `alipay`, `wxpay`, `epay` |
+| `POST` | `/api/v1/webhooks/stripe` | Signed | CSRF-exempt Stripe webhook (`Stripe-Signature`) |
+
+### 4.2 Account Security, Step-Up, Personal Privacy & GDPR (`/api/v1`)
+
+| Method | Path | Step-Up | Description |
+| :--- | :--- | :---: | :--- |
+| `GET` | `/auth/me` | No | Current user profile (`has_password`, `totp_enabled`, `role`, `screener_enabled`, `settings`) |
+| `PATCH` | `/auth/password` | No | Updates password and revokes other sessions & MCP tokens |
+| `POST` | `/auth/totp/setup` / `/totp/enable` / `/totp/disable` | No | Stages 10m pending TOTP secret, verifies & returns 10 recovery codes, or disables 2FA |
+| `POST` | `/auth/totp/recovery-codes` | **Yes** | Regenerates 10 single-use SHA-256 recovery codes |
+| `POST` | `/auth/step-up` | No | Mints 10-minute session-bound `X-Bryfo-Step-Up` token |
+| `GET` / `DELETE` | `/security/sessions` · `/security/sessions/{hash}` | No | Lists or revokes active device sessions |
+| `POST` | `/auth/account/delete` | **Yes** | Permanent GDPR cascade erasure (`DeleteUserCascade`) |
+| `GET` / `POST` | `/account/export` (**Step-Up**) · `/account/import` | Export: **Yes** | Streams GDPR `.zip` archive or imports `.eml`/`.mbox`/`.zip` (`<= 256 MiB`) |
+| `GET` / `PUT` / `POST` | `/privacy/my-config` · `/privacy/test` | No | Reads, updates, or live-tests `UserPrivacyOverlay` rules |
+
+### 4.3 Mailboxes, Threads, Drafts, Triage, Rules, Aliases & Push (`/api/v1`)
+
+| Method | Path | Description |
 | :--- | :--- | :--- |
-| `400` | `VALIDATION_ERROR` / `BYOK_SSRF_BLOCKED` / `API_KEY_REQUIRED_ON_ORIGIN_CHANGE` | Invalid payload, blocked private/metadata BYOK URL, or missing secret on origin change |
-| `402` | `INSUFFICIENT_CREDITS` | Depleted platform AI credit balance (`cloud` mode) |
-| `403` | `STEP_UP_REQUIRED` / `EMAIL_NOT_VERIFIED` / `STORAGE_QUOTA_EXCEEDED` | Missing `X-Bryfo-Step-Up`, unverified signup email, or plan storage cap reached |
-| `409` | `PRORATION_STATE_CHANGED` / `IDEMPOTENCY_CONFLICT` | Subscription changed mid-checkout or reused idempotency key with altered payload |
-| `429` | `RATE_LIMITED` | Endpoint or dual-dimension `(IP, email)` rate limit exceeded |
-| `503` | `EMERGENCY_READ_ONLY` | Admin blue-team circuit breaker active |
+| `GET` | `/accounts/presets` · `/accounts/oauth/providers` · `/accounts/oauth/{provider}/start` | Lists ISP presets and starts `google` / `microsoft` XOAUTH2 |
+| `GET` / `POST` | `/accounts` | Lists connected mailboxes or connects a `netguard`-validated IMAP/SMTP account |
+| `PATCH` / `DELETE` | `/accounts/{id}` · `PATCH /accounts/{id}/profile` | Updates credentials/profile/signatures or disconnects mailbox |
+| `POST` | `/accounts/{id}/sync` · `/accounts/{id}/backfill` | Triggers incremental sync or historical backfill |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/folders` · `/folders/{id}` · `GET /unread` | Manages custom IMAP folders and unread counts |
+| `GET` / `POST` / `DELETE` | `/contacts` · `/contacts/{id}` | Manages address book contacts |
+| `GET` / `DELETE` | `/threads` · `GET/DELETE /threads/{id}` · `PATCH /threads/batch` · `POST /threads/move-folder` | Paginated threads (`inbox`, `awaiting`, `screener`, `snoozed`, `starred`, `sent`, `drafts`, `archive`, `spam`, `trash`, `all`), thread detail, batch actions, and folder moves |
+| `POST` | `/threads/{id}/snooze` · `/threads/{id}/followup` · `/threads/{id}/unsubscribe` | Snoozes thread, sets/clears follow-up timer, or runs RFC 8058 unsubscribe |
+| `POST` / `DELETE` | `/threads/{id}/labels/{label_id}` · `GET/POST /threads/{id}/notes` · `PATCH/DELETE /notes/{id}` | Thread label bindings and private local-only notes |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/drafts` · `/drafts/{id}` | Draft CRUD |
+| `POST` / `GET` | `POST /messages/send` · `GET /messages/scheduled` · `POST /messages/{id}/cancel-schedule` · `POST /send/cancel/{token}` | Instant, undoable (`<= 60s`), or scheduled send and cancellation |
+| `GET` / `POST` | `GET /messages/{id}/raw` · `POST /messages/{id}/rsvp` · `POST /attachments` · `GET /attachments/{id}` | Raw `.eml`, iCal `METHOD:REPLY` RSVP, upload, and `SandboxMediaCSP` stream |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/labels` · `/templates` · `/rules` · `/privacy/trusted-senders` · `GET /proxy/image` | Labels, templates, deterministic rules, trusted image senders, and image proxy |
+| `GET` / `PUT` / `POST` / `PATCH` | `/aliases/provider` · `/aliases` · `/aliases/{id}` | SimpleLogin / Addy.io disposable alias integration |
+| `GET` / `PUT` / `POST` / `DELETE` | `/subscriptions` · `/subscriptions/bulk-unsubscribe` · `/screener` · `/screener/settings` · `/screener/decide` · `/screener/senders/{id}` · `GET /feed` | Subscription audit, bulk RFC 8058 unsubscribe, Screener gatekeeper, and newsletter Feed |
+| `GET` / `POST` / `PUT` / `DELETE` | `/push/vapid-key` · `/push/subscribe` · `/push/preferences` · `GET /bimi/{domain}` | VAPID Web Push subscriptions, quiet hours, and sandboxed BIMI logos |
+
+### 4.4 AI, Hybrid Search, MCP Tokens & Billing (`/api/v1`)
+
+| Method | Path | Step-Up | Description |
+| :--- | :--- | :---: | :--- |
+| `GET` / `PUT` / `POST` | `/ai/status` · `/ai/my-config` · `/ai/my-config/probe` | No | Active AI status, BYOK / proactive toggles, and `ForcePublicOnly` BYOK probe |
+| `POST` / `GET` | `POST /ai/my-style/learn` · `POST /ai/rules/generate` · `GET /ai/digests` · `POST /ai/digests/generate` · `POST /ai/digests/{id}/archive-low-priority` | No | Writing style learning, plain-English rule compiler, and AI Briefs |
+| `GET` / `POST` / `DELETE` | `GET /ai/search` · `POST /ai/classify` · `POST /ai/summarize/{thread_id}` · `POST /ai/compose` · `/ai/conversations` · `/ai/conversations/{id}` · `POST /ai/conversations/{id}/messages` | No | Hybrid RRF search, classification, summarization, compose assist, and streaming Magpie chat |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/mcp/tokens` (**`POST`/`PATCH` Step-Up**) · `/mcp/tokens/{id}` · `GET /mcp/pending` · `POST /mcp/pending/{id}/{approve,reject}` | `POST`/`PATCH`: **Yes** | `bry_` MCP token lifecycle and `confirm_write` approval queue |
+| `GET` / `POST` / `DELETE` | `/billing/{summary,plans,packages,ledger,orders}` · `/billing/orders/{order_no}` · `/billing/orders/{order_no}/receipt` · `/billing/plan/{preview,downgrade}` · `/billing/stripe/{checkout,portal}` · `/billing/redeem` | No | Dual-currency (`CNY`/`USD`) subscriptions, proration preview, checkouts, receipts, and redeem codes |
+
+### 4.5 Admin Control Plane (`/api/v1/admin`, `RequireAdmin`)
+
+All mutating `/api/v1/admin/*` routes (plus `GET /audit-logs/export`) enforce **`X-Bryfo-Step-Up`**:
+
+- **Users, Invites & Security**: `GET/POST/DELETE /invites`, `GET/POST/DELETE /users`, `POST /users/{id}/{verify-email,status,reset-password,disable-totp,revoke-sessions,credits}`, `PATCH /users/{id}/role`, `PUT /users/{id}/plan`, `GET/DELETE /users/{id}/sessions`, `GET/DELETE /users/{id}/mcp-tokens`, `GET /users/{id}/mail-accounts`, `POST /users/{id}/mail-accounts/{acc_id}/sync`, `GET/PUT/POST /smtp/*`, `GET/PUT/POST /security/oidc*`, `GET/PUT /security/{oauth,turnstile,alerts}`, `GET/POST/DELETE /security/blocklist*`, `GET /security/posture`, `GET /audit-logs`, `GET /audit-logs/actions`, `GET /audit-logs/export`, `GET/PUT /site-policy`.
+- **Site AI, Global Privacy & Infra**: `GET/PATCH /ai/config`, `POST /ai/models/probe`, `GET /ai/models/lookup`, `POST /ai/classify`, `GET/POST/DELETE /ai/embeddings*`, `GET /ai/usage`, `PATCH /ai/limits`, `GET/PATCH/POST /privacy/{config,test,stats}`, `GET/POST /privacy/rules/{export,import}`, `GET /system/status`, `POST /system/queues/**`, `GET /metrics`, `GET /overview`, `GET /infra/storage`, `POST /infra/gc`, `GET/PUT/POST /infra/storage-config*`, `GET/PUT /infra/observability`.
+- **Commercial Billing Admin (`BILLING_ENABLED=true`)**: `GET/PUT /plans`, `GET/PUT /packages`, `GET/PUT/DELETE /ai/pricing*`, `GET /orders`, `POST /orders/{order_no}/{fulfill,refund}`, `GET/PUT /payments/config`, `GET/POST/DELETE /redeem-codes*`, `GET /users/{id}/ledger`.
+- **Managed Mail Server**: See [Managed Mail Server API Contract](/docs/api/mailserver-contract).

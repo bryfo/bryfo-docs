@@ -1,36 +1,61 @@
 ---
-title: Real-Time SSE & Streamable HTTP MCP
-description: Event payloads on /api/v1/events and the 12 tools exposed by the built-in bryfo-mail MCP server.
+title: Real-Time SSE & Streamable HTTP MCP Protocol
+description: Wire specification for GET /api/v1/events (Last-Event-ID replay), POST /api/v1/ai/conversations/{id}/messages SSE frames, and the /mcp bryfo-mail v0.2.0 server.
 ---
 
-## Real-Time Events (`GET /api/v1/events`)
+Bryfo uses two Server-Sent Events (SSE) streams for real-time browser updates and AI streaming, plus a standards-compliant **Streamable HTTP Model Context Protocol (MCP)** endpoint at `/mcp`.
 
-Authenticated browsers connect to `/api/v1/events` (`text/event-stream`) with a **25-second heartbeat** and **50-event per-user ring-buffer replay** (`Last-Event-ID`):
+---
 
-| Event Name | Payload Highlights | Description |
+## 1. Workspace Real-Time Event Stream (`GET /api/v1/events`)
+
+- **Authentication**: Requires an active `bryfo_session` cookie.
+- **Heartbeat & Revalidation**: Emits `: ping` comment lines every **`25` seconds** while re-verifying that the user account remains active and client IP is not blocklisted.
+- **Seamless Reconnect (`Last-Event-ID`)**: Every event is buffered in Valkey (`sse:backlog:<uid>`, capped at **`50` events** with a **`5`-minute TTL**). Supplying `Last-Event-ID` replays missed events automatically upon reconnect.
+
+### All 11 Workspace SSE Event Types
+
+| Event Name | Emitted When / Typical Payload Fields |
+| :--- | :--- |
+| `connected` | Initial stream handshake confirmation (`{"status": "ok"}`) |
+| `mail.new` | Newly synced or delivered email (`account_id`, `thread_id`, `message_id`, `subject`, `from`) |
+| `thread.updated` | Read/unread, star, archive, folder, label, snooze, or delete mutation (`thread_id`, `action`) |
+| `account.sync_status` | Mailbox sync/backfill transitions or IMAP/blob error updates (`account_id`, `sync_status`, `last_error`) |
+| `ai.classified` | Background AI category/priority assigned (`thread_id`, `category`) |
+| `ai.classify_progress` | Batch classification progress counter (`completed`, `total`) |
+| `ai.reindex_progress` | `pgvector` HNSW reindex progress (`indexed`, `total`, `status`) |
+| `ai.digest_ready` | Twice-daily or manual AI Brief completed (`digest_id`, `period_label`) |
+| `mcp.pending_action` | External `/mcp` `confirm_write` tool call awaiting user approval (`action_id`, `tool`, `summary`) |
+| `billing.updated` | Webhook fulfillment, plan change, or redeem code applied (`plan_id`, `total_credits`) |
+| `billing.expiry_notice` | Upcoming `credit_buckets` expiration or subscription delinquency grace notice |
+
+---
+
+## 2. Streaming AI Assistant SSE (`POST /api/v1/ai/conversations/{id}/messages`)
+
+Submitting `{"content": "Find unpaid Q3 invoices and draft a polite follow-up"}` returns `Content-Type: text/event-stream` executing up to **6 Magpie tool-calling rounds** (+ final synthesis) with real-time `StreamUnmasker` restoration:
+
+| SSE `event:` | JSON `data:` Payload | Meaning |
 | :--- | :--- | :--- |
-| `thread.updated` | `thread_ids`, `action` | New mail ingested, draft sent, archived, snoozed, or follow-up triggered |
-| `account.sync_status` | `account_id`, `sync_status`, `last_error` | Live IMAP `IDLE` / incremental sync transition |
-| `ai.classify_progress` | `processed`, `total` | Background inbox categorization progress |
-| `ai.digest_ready` | `digest_id`, `period` | Morning, evening, or manual `AI Brief` completed |
-| `mcp.approval_requested` | `action_id`, `tool`, `summary` | `confirm_write` MCP tool awaiting human approval |
-| `session.revoked` | `reason` | Immediate live disconnect upon logout or admin containment |
+| `tool_call` | `{"id": "...", "name": "search_emails", "arguments": {...}}` | Assistant invoked an internal mail tool (masked arguments) |
+| `tool_result` | `{"id": "...", "name": "search_emails", "preview": "..."}` | Internal tool completed (`UnmaskJSON` -> DB query -> `MaskJSON`) |
+| `delta` | `{"content": "Here are the 2 unpaid invoices..."}` | Unmasked token chunk safe to append directly to UI |
+| `done` | `{"message_id": "...", "usage": {"prompt_tokens": 812, "completion_tokens": 194, "credits_charged": 2}}` | Finalized message and settled ledger usage |
+| `error` | `{"code": "INSUFFICIENT_CREDITS", "error": "..."}` | Structured stream failure |
 
-## Streamable HTTP MCP (`/mcp`, `bryfo-mail` `v0.2.0`)
+---
 
-Authenticate with `Authorization: Bearer <token>` minted at `POST /api/v1/mcp/tokens`. Every email subject, sender name, and body is wrapped inside `` `<untrusted_email_content>` `` tags, and outbound PII redaction runs whenever `apply_privacy_filter = true`.
+## 3. Streamable HTTP MCP Server (`/mcp`, `/mcp/*`)
 
-| Tool Name | Minimum Scope | Purpose |
-| :--- | :--- | :--- |
-| `list_accounts` | `read_only` | List connected mailboxes permitted for this token |
-| `list_threads` | `read_only` | Paginate threads by folder, account, label, or unread state |
-| `search_emails` | `read_only` | Run hybrid lexical + vector RRF (`k=60`) search with operators |
-| `get_thread` | `read_only` | Read full messages and attachment metadata in a thread |
-| `create_draft` | `draft_only` | Create an unsent draft message |
-| `apply_label` | `confirm_write` / `full` | Attach or remove thread labels |
-| `mark_read` | `confirm_write` / `full` | Mark threads read or unread |
-| `archive_thread` | `confirm_write` / `full` | Archive threads and propagate `MOVE` to IMAP |
-| `snooze_thread` | `confirm_write` / `full` | Snooze threads until an ISO-8601 timestamp |
-| `trash_thread` | `confirm_write` / `full` | Move threads to Trash |
-| `send_email` | `confirm_write` / `full` | Transmit outbound email over SMTP |
-| `delete_thread` | `confirm_write` / `full` | Permanently expunge threads |
+- **Server Name & Version**: `bryfo-mail` (`v0.2.0`)
+- **Transport**: MCP Streamable HTTP (`POST /mcp`, `GET /mcp`, `DELETE /mcp`) built on `github.com/modelcontextprotocol/go-sdk`.
+- **Authentication**: `Authorization: Bearer <bry_token>` (`120 req/min` per token; structured JSON `{"code": "...", "error": "..."}` returned via `json.NewEncoder` on `401`/`403`/`429`/`503`).
+- **Prompt-Injection Defense**: Every untrusted email body, subject, and sender name in `get_thread` and `search_emails` is enclosed in `<untrusted_email_content>...</untrusted_email_content>`.
+- **Outbound PII Redaction**: Tokens with `apply_privacy_filter = true` scrub all 7 PII classes + user overlay rules across tool JSON responses (`walkAndMaskJSON`) while preserving structural UUIDs and timestamps (`mcpPrivacySkipKeys`).
+
+### `confirm_write` Human-in-the-Loop Lifecycle
+
+1. An external MCP client calls a mutating tool (e.g. `send_email` or `delete_thread`) using a `confirm_write` token.
+2. Instead of executing immediately, Bryfo inserts a row into `mcp_pending_actions` (`15`-minute TTL), broadcasts `event: mcp.pending_action` over SSE to the user's open web session, and returns a structured pending confirmation notice to the MCP client.
+3. The user reviews the exact recipients/subject/target thread in **MCP Approvals** and clicks **Approve** (`POST /api/v1/mcp/pending/{id}/approve`) or **Reject** (`POST /api/v1/mcp/pending/{id}/reject`).
+   - Even if an administrator flips the emergency `mcp_disabled` circuit breaker, `GET /api/v1/mcp/tokens`, `DELETE /api/v1/mcp/tokens/{id}`, `GET /api/v1/mcp/pending`, and `POST /api/v1/mcp/pending/{id}/reject` remain open for immediate containment.

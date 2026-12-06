@@ -1,19 +1,75 @@
 ---
-title: Bidirectional PII Engine & Defense-in-Depth Security
-description: 7-validator PII masking, Magpie tool loop, netguard anti-SSRF/anti-rebinding, SandboxMediaCSP, and KeyRing cryptography.
+title: Security Architecture, netguard, KeyRing & Data Privacy
+description: Threat model, socket-level netguard anti-DNS-rebinding, SandboxMediaCSP & PDF.js isolation, multi-key AES-256-GCM encryption, retention TTLs, GDPR erasure, and disclosure policy.
 ---
 
-## Bidirectional AI Privacy Pipeline (`internal/privacy`)
+Bryfo is architected for hostile multi-tenant cloud deployments as well as hardened single-tenant self-hosting, enforcing security and privacy (`v2026-11`) directly in Go middleware, socket dialers, and PostgreSQL triggers.
 
-1. **7 Deterministic Validators + User Overlay**: Detects `EMAIL`, `PHONE`, GB 11643-1999 checksum `ID_CARD`, Luhn `BANK_CARD`, context-gated `OTP`, `SECRET` credentials (API tokens, JWTs, DB URIs, PEM keys), and `IP`, layered with append-only `UserPrivacyOverlay` rules.
-2. **Encrypted Session Maps & 6-Round Tool Loop**: Token mappings persist inside AES-256-GCM encrypted Valkey keys (`privacy:sess:*`). During multi-step tool calling, Bryfo executes `UnmaskJSON` locally for database queries and `MaskJSON` before returning tool results to the model, rehydrating final SSE tokens via digit-boundary-guarded `StreamUnmasker`.
+---
 
-## Socket-Level SSRF & Media Sandboxing
+## 1. Threat Model & Defense-in-Depth Matrix
 
-- **`netguard.NewSafeDialContext`**: Pre-resolves DNS, blocks loopback, RFC 1918, CGNAT (`100.64.0.0/10`), link-local / cloud metadata (`169.254.169.254`, `fd00:ec2::254`), IPv6 ULA (`fc00::/7`), and multicast CIDRs, dials the validated literal IP directly to defeat DNS rebinding, and re-validates up to 3 HTTP redirects. **User BYOK endpoints unconditionally enforce `ForcePublicOnly: true`.**
-- **`SandboxMediaCSP` & PDF.js Canvas**: Attachments, BIMI icons, and HTML receipts emit `Content-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'` and `X-Content-Type-Options: nosniff`. SVG, HTML, XML, JS, and PDF force `Content-Disposition: attachment` (RFC 5987), while PDFs preview inside a Web Worker `<canvas>`.
+| Threat Vector | Defense Control | Source Reference |
+| :--- | :--- | :--- |
+| **SSRF & DNS Rebinding** (IMAP/SMTP, OIDC, AI/BYOK, Image Proxy, BIMI, RFC 8058, Push) | Pre-dial DNS resolution, private/CGNAT/metadata CIDR blocklist, direct literal-IP TCP dialing, 3-hop redirect re-validation, unconditional `ForcePublicOnly` on user BYOK | `internal/netguard/netguard.go`, `internal/mail/ssrf.go` |
+| **Stored XSS via Untrusted Email / SVG / HTML / PDF** | `GlobalSecurityCSP`, `SandboxMediaCSP`, `X-Content-Type-Options: nosniff`, `Content-Disposition: attachment` for non-raster MIME types, frontend `PDF.js` Web Worker `<canvas>`, S3 presign restricted strictly to `?download=1` | `internal/api/security_middleware.go`, `AttachmentPreviewModal.tsx` |
+| **CSRF & Spoofed Proxy Headers** | `Sec-Fetch-Site: cross-site` rejection + `Origin`/`Referer` verification against `APP_PUBLIC_URL`; right-to-left `X-Forwarded-For` parsing gated behind `TRUSTED_PROXIES` | `internal/api/security_middleware.go` |
+| **Secret Exposure at Rest** | Multi-key AES-256-GCM `KeyRing` (`CREDENTIALS_ENCRYPTION_KEYS`), `bryfo rotate-keys` across 5 DB tables + 2 Valkey namespaces, Argon2id (`t=3, m=64MiB, p=2`), `API_KEY_REQUIRED_ON_ORIGIN_CHANGE` | `internal/crypto/` |
+| **Account Takeover & Privilege Escalation** | Dual IP + email-hash rate limits (with in-memory fallback), 10m staged TOTP + 120s `totp:used` replay block, login-gated OIDC linking + 5m `oidc_totp` challenge, session-bound `X-Bryfo-Step-Up`, 5-way user containment | `internal/auth/` |
+| **AI PII Leakage & MCP Prompt Injection** | 7 RE2+checksum/context PII detectors + `UserPrivacyOverlay`, encrypted Valkey `privacy:sess:*` maps, `<untrusted_email_content>` / `<untrusted_email_data>` delimiters, `confirm_write` approval | `internal/privacy/`, `internal/mcp/` |
 
-## Cryptography, Auth & Immutable Audit Logs
+---
 
-- **Argon2id + AES-256-GCM `KeyRing`**: Passwords hash with Argon2id; third-party credentials encrypt with versioned `CREDENTIALS_ENCRYPTION_KEYS` and rotate online via `bryfo rotate-keys`.
-- **TOTP Replay Guard & Trusted Proxies**: Stages pending TOTP secrets in Valkey (`10m`), blocks 6-digit code replay in `totp:used` (`120s`), parses `X-Forwarded-For` right-to-left only from `TRUSTED_PROXIES`, and protects `security_audit_logs` with PostgreSQL `DELETE`/`TRUNCATE` triggers.
+## 2. Socket-Level SSRF & Anti-DNS-Rebinding (`netguard`)
+
+Every outbound connection to an external or user-configured host dials through `netguard.NewSafeDialContext`:
+
+- **Blocked Address Ranges**: Loopback (`127.0.0.0/8`, `::1/128`), RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), Carrier-Grade NAT (`100.64.0.0/10`), link-local & cloud metadata (`169.254.0.0/16` / `169.254.169.254`, `fe80::/10`, `fd00:ec2::254`), IPv6 ULA (`fc00::/7`), documentation ranges, and multicast.
+- **Defeating DNS Rebinding**: `netguard` resolves DNS once before connecting, validates every returned IP against the CIDR policy, and **dials the validated literal IP directly** so a 0-second TTL DNS record cannot rebind to `127.0.0.1` or `169.254.169.254` between check and `connect()`. HTTP clients cap redirects at `3` hops and re-validate every hop.
+- **Unconditional Public-Only User BYOK**: Even if a `self_hosted` administrator keeps `AI_ALLOW_PRIVATE_ENDPOINTS=true` for site-wide Ollama/vLLM, user-configured BYOK (`user_ai_configs.byok_base_url`) **unconditionally enforces `ForcePublicOnly: true`** across save, `/probe`, chat, classification, summarization, and compose.
+
+---
+
+## 3. Media Sandboxing (`SandboxMediaCSP`) & Same-Origin S3 Boundary
+
+- **Strict Headers**: Attachments, `/api/v1/bimi/{domain}`, and HTML billing receipts (`/api/v1/billing/orders/{order_no}/receipt`) emit `Content-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'` and `X-Content-Type-Options: nosniff`.
+- **Raster-Only Inline Disposition**: Only validated `image/png`, `image/jpeg`, `image/gif`, and `image/webp` bitmaps may stream `inline`; `application/pdf`, `image/svg+xml`, `text/html`, XML, JS, and unknown MIME types force `Content-Disposition: attachment` with RFC 5987 encoding.
+- **Isolated `<canvas>` PDF Previews**: PDFs are rendered inside a `pdfjs-dist` Web Worker onto an isolated `<canvas>` element rather than `<iframe src>` or `<object>`.
+- **Presigned S3 Guardrail**: When `S3_PRESIGN_DOWNLOAD=true`, `302` redirects occur **only** on explicit external downloads (`?download=1` without `preview=1`) so inline CID images and previews never violate `img-src 'self'` or CORS.
+
+---
+
+## 4. `KeyRing` Encryption Targets & Immutable Audit Trail
+
+`bryfo rotate-keys` rotates AES-256-GCM ciphertext envelopes across all **7 secret surfaces**:
+1. `mail_accounts` (IMAP/SMTP passwords & XOAUTH2 access/refresh tokens)
+2. `system_settings` (OIDC, Google/Microsoft OAuth, payment gateways, Turnstile, System SMTP, Stalwart, S3, Site AI, Alert Webhooks)
+3. `users.totp_secret_enc` (enrolled TOTP seeds)
+4. `privacy_alias_configs` (SimpleLogin / Addy.io API tokens)
+5. `user_ai_configs` (user BYOK API keys)
+6. Valkey `privacy:sess:*` (bidirectional PII surrogate session maps)
+7. Valkey `totp:pending:*` (10-minute staged TOTP setup seeds)
+
+`security_audit_logs` is protected by PostgreSQL triggers blocking `DELETE`, `TRUNCATE`, and column tampering (allowing only `actor_user_id -> NULL` upon GDPR erasure), and exports NDJSON signed with `X-Audit-Export-SHA256`.
+
+---
+
+## 5. Data Privacy (`v2026-11`), Retention TTLs & GDPR Erasure
+
+- **Zero Ads or Model Training**: Bryfo contains zero ad trackers, sends zero phone-home telemetry in `self_hosted` mode, and never trains models on user mail. `ai_usage_logs` stores only model ID, token counts, latency, redacted category counts, and status codes — never raw prompts or email text.
+
+| Data / Ephemeral Artifact | Retention / TTL | Removal Mechanism |
+| :--- | :--- | :--- |
+| Valkey PII session maps (`privacy:sess:*`) | `24 hours` | Automatic TTL expiry, conversation delete, or `rotate-keys` |
+| Web login sessions (`bryfo_session`) | `7 days` sliding (`30d` max) | Instant revocation in `Settings -> Security` |
+| Undo-send tokens (`undo_send:*`) | `<= 60 seconds` | Deleted on delivery or cancellation |
+| Pending TOTP (`totp:pending:*`) / Step-Up / MCP pending | `10m` / `10m` / `15m` | Automatic TTL expiry |
+| Cloud on-demand IMAP attachment cache | `7 days` | Swept by periodic GC |
+| Unreferenced `blob_objects` (`ref_count == 0`) | `1 hour` tombstone grace | Swept every `6 hours` (`SweepZeroedBlobs`) |
+| Mailboxes, vectors, rules, notes, tokens | Until account deletion | Single-transaction `DeleteUserCascade` (`ON DELETE CASCADE`; audit/usage FKs set `NULL`) |
+
+---
+
+## 6. Vulnerability Disclosure Policy
+
+Please report security vulnerabilities privately via **[GitHub Private Vulnerability Reporting](https://github.com/bryfo/bryfo/security/advisories/new)** — never in public issues or pull requests. Maintainers acknowledge reports within **7 days** and coordinate fixes within a **90-day** disclosure window.

@@ -1,19 +1,75 @@
 ---
-title: 双向 PII 脱敏引擎与纵深安全防线
-description: 7 类校验器脱敏流水线、6 轮工具还原闭环、netguard 防 DNS 重绑定、CSP 媒体沙盒与密钥环加密。
+title: 安全架构、netguard 防护、KeyRing 加密与数据隐私
+description: 威胁模型矩阵、套接字级 netguard 防 DNS 重绑定、SandboxMediaCSP 与 PDF.js 隔离、多版本 AES-256-GCM 密钥轮换、数据保留周期、GDPR 擦除与漏洞私密披露策略。
 ---
 
-## AI 双向隐私脱敏流水线（`internal/privacy`）
+Bryfo 同时面向严苛的多租户公有云与高安全自托管场景设计，将安全边界与数据隐私承诺（`v2026-11`）直接固化在 Go 中间件、底层 TCP 拨号器与 PostgreSQL 防篡改触发器中。
 
-1. **7 类确定性校验器 + 用户规则层**：精准识别并脱敏 `EMAIL`、`PHONE`、GB 11643-1999 校验位 `ID_CARD`、Luhn 校验 `BANK_CARD`、上下文门控 `OTP`、`SECRET` 凭据（API Key、JWT、数据库连接串、PEM 私钥）与 `IP`，并叠加只增不减的个人 `UserPrivacyOverlay` 规则。
-2. **加密会话表与 6 轮工具调用闭环**：占位映射以 AES-256-GCM 加密存入 Valkey（`privacy:sess:*`）。模型触发本地工具查询时执行 `UnmaskJSON` 查库，工具结果经 `MaskJSON` 重脱敏后再回传模型，最终响应流经带数字边界保护的 `StreamUnmasker` 实时还原。
+---
 
-## 套接字级防 SSRF 与附件沙盒隔离
+## 1. 核心威胁模型与纵深防御矩阵
 
-- **`netguard.NewSafeDialContext`**：连接前预解析 DNS，阻断回环、RFC 1918 私网、CGNAT（`100.64.0.0/10`）、云元数据（`169.254.169.254`、`fd00:ec2::254`）、IPv6 ULA（`fc00::/7`）与多播地址，**直接拨号已校验的字面 IP** 彻底免疫短 TTL DNS 重绑定，并对最多 3 跳 HTTP 重定向逐跳复验。**用户 BYOK 接口无条件强制 `ForcePublicOnly: true`。**
-- **`SandboxMediaCSP` 与 PDF.js 画布隔离**：附件流、BIMI 图标与电子回单强制附加 `Content-Security-Policy: sandbox` 与 `nosniff`；SVG、HTML、JS、XML 与 PDF 强制 `Content-Disposition: attachment`（RFC 5987），前端 PDF 预览在独立 Web Worker 中渲染至 `<canvas>`。
+| 威胁面 | 工程防御手段 | 代码实现参考 |
+| :--- | :--- | :--- |
+| **SSRF 与 DNS 重绑定**（IMAP/SMTP、OIDC、AI/BYOK、图片代理、BIMI、一键退订、Web Push） | 拨号前预解析 DNS、拦截私网/CGNAT/云元数据 CIDR、直接向已校验字面量 IP 建连、最多 3 跳重定向逐跳复检、用户 BYOK 强制锁定纯公网拨号 | `internal/netguard/netguard.go`、`internal/mail/ssrf.go` |
+| **恶意邮件 / SVG / HTML / PDF 存储型 XSS** | `GlobalSecurityCSP`、`SandboxMediaCSP`、`X-Content-Type-Options: nosniff`、非安全位图强制 `Content-Disposition: attachment`、前端 `PDF.js` Web Worker `<canvas>` 隔离渲染、S3 预签名跳转严格限定在 `?download=1` | `internal/api/security_middleware.go`、`AttachmentPreviewModal.tsx` |
+| **CSRF 与伪造反向代理转发头** | 拒绝 `Sec-Fetch-Site: cross-site` 并校验 `Origin`/`Referer` 匹配 `APP_PUBLIC_URL`；仅对命中 `TRUSTED_PROXIES` 的对端从右向左解析 `X-Forwarded-For` | `internal/api/security_middleware.go` |
+| **静态凭据与密钥泄露** | 多版本 AES-256-GCM `KeyRing`（`CREDENTIALS_ENCRYPTION_KEYS`）、覆盖 5 张表 + 2 类 Valkey 键的 `bryfo rotate-keys`、Argon2id（`t=3, m=64MiB, p=2`）、换源强制重填密钥 `API_KEY_REQUIRED_ON_ORIGIN_CHANGE` | `internal/crypto/` |
+| **撞库接管与越权提权** | IP + 邮箱哈希双维限流（含内存兜底）、10m 暂存激活 TOTP + 120s `totp:used` 防重放、防未授权合并本地账号的 OIDC 绑定 + 5m `oidc_totp` 挑战、会话绑定 `X-Bryfo-Step-Up`、5 路原子封禁 | `internal/auth/` |
+| **AI 隐私外泄与 MCP 间接提示词注入** | 7 类 RE2+数学校验/上下文脱敏 + `UserPrivacyOverlay`、Valkey 加密会话映射、`<untrusted_email_content>` 定界隔离、`confirm_write` 人工在环审批 | `internal/privacy/`、`internal/mcp/` |
 
-## 密码学、双因素防重放与防篡改审计
+---
 
-- **Argon2id + 多版本 `KeyRing`**：口令使用 Argon2id 哈希；第三方密钥采用带 `key_version` 的 AES-256-GCM 信封加密，支持 `bryfo rotate-keys` 在线轮换。
-- **TOTP 防重放与可信代理边界**：已用 TOTP 验证码记入 `totp:used`（`120s` TTL）阻断重放；仅当直连对端匹配 `TRUSTED_PROXIES` 时才自右向左解析 `X-Forwarded-For`；`security_audit_logs` 由数据库触发器硬拦截 `DELETE` 与 `TRUNCATE`。
+## 2. 套接字级防 SSRF 与防 DNS 重绑定（`netguard`）
+
+所有连接外部或用户自定义地址的网络请求均强制通过 `netguard.NewSafeDialContext` 建连：
+
+- **全量封禁私网与特殊网段**：回环（`127.0.0.0/8`、`::1/128`）、RFC 1918 私网（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）、运营商级 NAT（`100.64.0.0/10`）、链路本地与云厂商元数据（`169.254.0.0/16` / `169.254.169.254`、`fe80::/10`、`fd00:ec2::254`）、IPv6 唯一本地地址（`fc00::/7`）、文档保留网段与组播地址。
+- **彻底免疫 DNS 重绑定攻击**：`netguard` 在建连前仅解析一次域名，逐一校验全部解析 IP 合法后，**直接向通过校验的字面量 IP 发起 TCP `connect()`**，使恶意 `0` 秒 TTL 域名无法在校验后、连接前瞬间重绑定到 `127.0.0.1` 或 `169.254.169.254`。HTTP 请求最多允许 `3` 次重定向且每一跳均重新执行完整 IP 校验。
+- **用户 BYOK 绝对纯公网铁律**：即便在 `self_hosted` 模式下管理员为全站共享的 Ollama/vLLM 保留了 `AI_ALLOW_PRIVATE_ENDPOINTS=true`，普通用户配置的个人 BYOK（`user_ai_configs.byok_base_url`）在保存、探测、对话、摘要、分类与写信全链路**无条件强制启用 `ForcePublicOnly: true`**。
+
+---
+
+## 3. 附件与媒体沙盒（`SandboxMediaCSP`）及同源边界
+
+- **严格响应头**：附件流、`/api/v1/bimi/{domain}` 品牌图标与 HTML 电子账单收据强制附带 `Content-Security-Policy: sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'` 与 `X-Content-Type-Options: nosniff`。
+- **仅安全位图允许内联**：仅经校验的 `image/png`、`image/jpeg`、`image/gif`、`image/webp` 允许 `inline`；`application/pdf`、`image/svg+xml`、`text/html`、XML、JS 与未知类型一律强制 `Content-Disposition: attachment`（RFC 5987 编码文件名）。
+- **独立 `<canvas>` 渲染 PDF**：前端不使用 `<iframe src>` 或 `<object>` 打开不可信 PDF，而是由 `pdfjs-dist` Web Worker 在沙盒线程内解码并绘制到 `<canvas>`。
+- **S3 预签名同源保护**：开启 `S3_PRESIGN_DOWNLOAD=true` 时，仅显式外部下载（`?download=1` 且无 `preview=1`）返回 `302` 预签名直链；内联图片与预览始终走同源流式传输。
+
+---
+
+## 4. `KeyRing` 全量受保护目标与防篡改安全审计日志
+
+`bryfo rotate-keys` 一键无停机重加密全部 **7 处密钥存储面**：
+1. `mail_accounts`（IMAP/SMTP 密码与 XOAUTH2 访问/刷新令牌）
+2. `system_settings`（OIDC、Google/Microsoft OAuth、支付网关、Turnstile、系统 SMTP、Stalwart、S3、站点 AI、安全告警 Webhook）
+3. `users.totp_secret_enc`（已绑定 2FA 种子）
+4. `privacy_alias_configs`（SimpleLogin / Addy.io API 令牌）
+5. `user_ai_configs`（用户个人 BYOK API Key）
+6. Valkey `privacy:sess:*`（在线 AI 双向脱敏映射表）
+7. Valkey `totp:pending:*`（10 分钟待验证 2FA 绑定种子）
+
+`security_audit_logs` 由数据库触发器硬性拦截任何 `DELETE`、`TRUNCATE` 与字段篡改（仅允许 GDPR 销户时将外键 `actor_user_id` 置为 `NULL`），导出 NDJSON 时自动附带 `X-Audit-Export-SHA256` 完整性校验头。
+
+---
+
+## 5. 数据隐私承诺（`v2026-11`）、生命周期 TTL 与 GDPR 彻底擦除
+
+- **零广告追踪、零模型训练、零暗桩回传**：自托管模式不向任何外部服务器发送遥测统计；无论何种模式均绝不使用用户邮件训练模型。`ai_usage_logs` 仅记录模型名、Token 用量、耗时、脱敏命中计数与状态码，绝不记录邮件原文或提问文本。
+
+| 数据类别 / 临时凭据 | 保留周期 / TTL | 清理销毁机制 |
+| :--- | :--- | :--- |
+| Valkey 隐私脱敏会话映射（`privacy:sess:*`） | `24 小时` | 到期自动销毁、删除对话即刻清除或随密钥轮换更新 |
+| 网页登录会话（`bryfo_session`） | `7 天`滑动续期（上限 `30 天`） | 在 `设置 -> 安全` 中一键即时踢下线 |
+| 发送撤回令牌（`undo_send:*`） | `<= 60 秒` | 投递完成或点击撤回后立即清除 |
+| 待激活 TOTP / Step-Up 令牌 / MCP 待批动作 | `10 分钟` / `10 分钟` / `15 分钟` | 到期自动失效 |
+| `cloud` 大附件按需流式临时缓存 | `7 天` | 周期性垃圾回收自动清理 |
+| 引用归零文件块（`blob_objects.ref_count == 0`） | `1 小时`墓碑宽限期 | 每 `6 小时` 两阶段 GC 物理删除 |
+| 邮箱账号、邮件、向量、规则、备注、MCP 令牌 | 直至用户解绑或销户 | `POST /api/v1/auth/account/delete` 单事务执行 `DeleteUserCascade` 级联擦除 |
+
+---
+
+## 6. 安全漏洞私密披露规范
+
+如发现潜在安全问题，请通过 **[GitHub 私密安全通告（Private Vulnerability Reporting）](https://github.com/bryfo/bryfo/security/advisories/new)** 私密提交复现步骤与影响范围，切勿在公开 Issue 或 PR 中披露。维护团队通常在 **7 天内**确认响应，并在最长 **90 天**协调披露窗口内发布修复补丁。

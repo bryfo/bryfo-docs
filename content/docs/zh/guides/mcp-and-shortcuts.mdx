@@ -1,15 +1,27 @@
 ---
-title: 外部 MCP 代理、主题皮肤与快捷键
-description: 将 Claude、Cursor 或 Codex 接入 /mcp（支持写操作人工审批），切换 5 套主题皮肤并掌握全键盘操作。
+title: 外部 MCP 接入 (/mcp)、主题皮肤、推送与快捷键
+description: 将 Claude Desktop、Claude Code、Cursor 与 Codex 安全接入 /mcp，掌握 confirm_write 人工审批与 12 个邮件工具，配置 5 套主题皮肤、PWA 静默时段及全键盘快捷键。
 ---
 
-## 接入外部 AI 代理（`/mcp`）
+Bryfo 在 `/mcp` 路径直接内置了符合规范的 **Streamable HTTP Model Context Protocol（MCP）** 服务端（`bryfo-mail` `v0.2.0`），无需在本地额外安装 Node.js/Python 桥接进程，更无需向外部 Agent 暴露你的真实邮箱密码。
 
-Bryfo 在 `/mcp` 内置了符合 **Streamable HTTP** 规范的 MCP 服务端（`bryfo-mail` `v0.2.0`）。
+---
 
-1. 打开 **设置 → MCP 与 Token**，点击 **创建 Token**（需通过密码或 TOTP 完成 `X-Bryfo-Step-Up` 验证）。
-2. 选择权限范围、允许访问的邮箱子集、有效天数，并保持 **启用出站隐私脱敏过滤（`ON`）**。
-3. 将生成的配置粘贴至 Claude Desktop、Claude Code、Cursor 或 Codex：
+## 1. 签发细粒度 `/mcp` 访问令牌（`设置 -> MCP`）
+
+1. 打开 **设置 -> MCP**，点击 **创建令牌**（需通过 TOTP 或密码完成 `X-Bryfo-Step-Up` 二次验证）。
+2. 按最小权限原则设定四项边界：
+   - **权限作用域（Scope）**：`read_only`、`draft_only`、`confirm_write` *（强烈推荐）* 或 `full`。
+   - **允许访问的邮箱账号（`allowed_account_ids`）**：可只勾选工作邮箱，对外部 Agent 彻底隐藏个人私密邮箱。
+   - **开启出站隐私脱敏过滤（`apply_privacy_filter`）**：建议保持**开启** —— 自动对返回给外部 Agent 的 JSON 字段执行 PII 脱敏（`walkAndMaskJSON`）。
+   - **过期时间**：按需设定自动失效日期。
+3. 复制仅显示一次的 `bry_...` 令牌（单令牌独立限流 `120 次/分钟`）。
+
+---
+
+## 2. 主流 AI 客户端一键粘贴配置
+
+### Claude Desktop / Cursor（`mcp.json`）
 
 ```json
 {
@@ -17,38 +29,92 @@ Bryfo 在 `/mcp` 内置了符合 **Streamable HTTP** 规范的 MCP 服务端（`
     "bryfo": {
       "url": "https://mail.example.com/mcp",
       "headers": {
-        "Authorization": "Bearer <YOUR_BRYFO_TOKEN>"
+        "Authorization": "Bearer bry_替换为你的令牌"
       }
     }
   }
 }
 ```
 
-### 四级权限域与人工审批闭环
+### Claude Code 命令行
 
-| 权限域（`scope`） | 读取与搜索 | 创建草稿（`create_draft`） | 写操作与发信（`send_email`、`archive_thread` 等） |
-| :--- | :--- | :--- | :--- |
-| `read_only` | 允许 | 拒绝 | 拒绝 |
-| `draft_only` | 允许 | 允许 | 拒绝 |
-| `confirm_write` *（推荐）* | 允许 | 允许 | 进入工作台 **MCP 待审批** 队列，需人工点击批准后才真正执行 |
+```bash
+claude mcp add --transport http bryfo https://mail.example.com/mcp \
+  --header "Authorization: Bearer bry_替换为你的令牌"
+```
+
+### OpenAI Codex CLI（`~/.codex/config.toml`）
+
+```toml
+[mcp_servers.bryfo]
+url = "https://mail.example.com/mcp"
+http_headers = { Authorization = "Bearer bry_替换为你的令牌" }
+```
+
+---
+
+## 3. 四级权限作用域、防提示词注入与人工审批闭环
+
+| 作用域 | 搜索与读取 | `create_draft` 存草稿 | 修改与外发写操作（`send_email`、`archive_thread`、`trash_thread`、`delete_thread` 等） |
+| :--- | :---: | :---: | :--- |
+| `read_only` | 允许 | 拦截 | 拦截 |
+| `draft_only` | 允许 | 允许 | 拦截 |
+| `confirm_write` *（推荐）* | 允许 | 允许 | 挂起进入 `mcp_pending_actions`（`15` 分钟有效），实时通过 SSE 弹窗由你在网页端点击 **批准 / 拒绝** |
 | `full` | 允许 | 允许 | 在授权邮箱范围内立即执行 |
 
-所有通过 `/mcp` 返回的邮件主题、发件人与正文均包裹在 `` `<untrusted_email_content>` `` 隔离标签内，防范间接提示词注入。
+- **防间接提示词注入隔离**：`get_thread` 与 `search_emails` 返回的所有外部邮件主题、发件人名称与正文均强制包裹在 `<untrusted_email_content>` 标签内，防止钓鱼邮件内嵌恶意指令劫持你的本地 Agent。
 
-## 主题皮肤、PWA 与快捷键速查
+### `bryfo-mail` 全部 12 个 MCP 工具参数表
 
-- **5 套主题皮肤 × 3 种明暗模式**：内置 `High Contrast`（默认 WCAG AAA 高对比皮肤）、`Default`、`Glass`、`Mouve` 与 `Brutalism`，支持浅色、深色与跟随系统。
-- **离线 PWA 与 GDPR 导出**：支持安装为桌面/手机 PWA 并配置免打扰时段的 Web Push 推送；随时可在安全设置一键导出包含全量 `.eml` 的 GDPR `.zip` 数据包。
+| 工具名称 | 最低作用域要求 | 主要参数 | 功能说明 |
+| :--- | :--- | :--- | :--- |
+| `list_accounts` | `read_only` | — | 列出当前令牌被授权访问的邮箱列表 |
+| `list_threads` | `read_only` | `folder?`, `account_id?`, `unread_only?`, `category?`, `limit?` | 分页拉取邮件会话列表 |
+| `search_emails` | `read_only` | `query`, `account_id?`, `limit?` | 执行混合语义检索（支持高级搜索算子） |
+| `get_thread` | `read_only` | `thread_id` | 读取完整往来正文（自动包裹 `<untrusted_email_content>`） |
+| `create_draft` | `draft_only` | `account_id`, `to`, `cc?`, `subject`, `body_text`, `reply_to_message_id?` | 在指定邮箱下创建待发草稿 |
+| `apply_label` | `confirm_write` / `full` | `thread_id`, `label_id`, `remove?` | 为会话添加或移除标签 |
+| `mark_read` | `confirm_write` / `full` | `thread_id`, `read` | 标记会话已读或未读并同步至 IMAP |
+| `archive_thread` | `confirm_write` / `full` | `thread_id` | 将会话从主收件箱归档 |
+| `snooze_thread` | `confirm_write` / `full` | `thread_id`, `until`（RFC 3339） | 将会话推迟至指定时间重现 |
+| `trash_thread` | `confirm_write` / `full` | `thread_id` | 将会话移入废纸篓 |
+| `send_email` | `confirm_write` / `full` | `account_id`, `to`, `cc?`, `subject`, `body_text`, `reply_to_message_id?` | 投递外发邮件（`confirm_write` 下进入网页端待审批队列） |
+| `delete_thread` | `confirm_write` / `full` | `thread_id` | 永久删除指定会话 |
 
-| 快捷键 | 功能 |
+---
+
+## 4. 5 套主题皮肤、离线 PWA 与免打扰推送
+
+- **5 套主题皮肤 × 3 种明暗模式（`Light` / `Dark` / `System`）**：
+  - `Contrast`（WCAG AAA 超高对比度与清晰 `1.5px` 线框）
+  - `Default`（克制清爽的现代中性工作台）
+  - `Glass`（柔和半透明磨砂层级）
+  - `Mouve`（温润杂志阅读色调）
+  - `Brutalism`（鲜明几何边框与硬朗排版）
+- **桌面与移动端独立 PWA**：支持在 Chrome / Edge / Safari 一键安装为独立桌面应用或添加至手机主屏幕，前后端发版升级时自动平滑提示刷新。
+- **VAPID Web Push 与免打扰时段（`设置 -> 通知`）**：支持按设备开启系统级浏览器推送、仅提醒重要收件，并按你所在的本地时区设置夜间**静默免打扰时段**。
+
+---
+
+## 5. 全键盘快捷键速查表
+
+在任意非输入框焦点下按 **`?`** 即可随时调出应用内快捷键面板：
+
+| 快捷键 | 执行动作 |
 | :--- | :--- |
-| `⌘ K` / `Ctrl K` | 打开命令面板（快速跳转文件夹、账号、设置与皮肤） |
-| `⌘ J` / `Ctrl J` | 展开 / 收起右侧 AI 邮件助手 |
-| `⌘ B` / `Ctrl B` | 折叠 / 展开左侧导航栏 |
-| `C` | 新建邮件 |
-| `/` | 聚焦混合搜索框 |
-| `J` / `K` | 切换下一封 / 上一封会话 |
-| `E` | 归档当前选中会话 |
-| `S` | 加星标 / 取消星标 |
-| `⌘ ↵` / `Ctrl ↵` | 发送邮件或回复 |
-| `?` | 打开快捷键速查弹窗 |
+| `Cmd K` / `Ctrl K` | 打开全局命令面板（秒跳文件夹、邮箱、订阅体检、设置与皮肤切换） |
+| `Cmd J` / `Ctrl J` | 展开 / 收起右侧 AI 隐私助手侧边栏 |
+| `Cmd B` / `Ctrl B` | 折叠 / 展开左侧文件夹导航栏 |
+| `C` | 新建写信窗口 |
+| `/` | 聚焦顶部混合搜索框 |
+| `J` / `K` | 在列表中向下 / 向上切换选中会话 |
+| `Enter` / `O` | 打开当前选中的会话 |
+| `R` / `A` | 回复 / 全部回复当前邮件 |
+| `F` | 转发当前邮件 |
+| `E` | 归档当前选中的会话 |
+| `S` | 切换星标状态 |
+| `U` | 切换已读 / 未读状态 |
+| `#` / `Delete` | 移入废纸篓 |
+| `Cmd Enter` / `Ctrl Enter` | 在写信窗口立即发送邮件 |
+| `Esc` | 关闭当前弹窗、命令面板或退出搜索聚焦 |
+| `?` | 打开键盘快捷键速查表 |

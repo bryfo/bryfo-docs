@@ -1,44 +1,152 @@
 ---
-title: HTTP 通用规范、CSRF、Step-Up 与错误码
-description: 会话 Cookie、X-Bryfo-Step-Up 提权头、CSRF 校验、Redis 限流矩阵与统一 JSON 错误信封。
+title: HTTP REST 接口全集 (/api/v1)
+description: 会话 Cookie、X-Bryfo-Step-Up 提权头、CSRF 规则、17 类 Redis 限流策略、结构化错误码以及约 90 个 Bryfo REST 接口完整目录。
 ---
 
-- **业务 REST 前缀**：`/api/v1`
-- **Streamable HTTP MCP**：`/mcp`（及 `/mcp/*`）
-- **健康探针与指标**：`/healthz`、`/readyz`、`/robots.txt`、`/metrics`
+- **应用业务 REST 前缀**：`/api/v1`
+- **Streamable HTTP MCP 端点**：`/mcp`（及 `/mcp/*`）
+- **基础设施探针与指标**：`/healthz`、`/readyz`、`/robots.txt`、`/metrics`
 
-## 认证凭据与自定义请求头
+> 如需在线查看交互式请求参数与响应结构，可直接点击左侧边栏 **`api/rest/*`** 下的 OpenAPI 分类页面。
 
-| 请求头 / Cookie | 适用范围 | 行为规范 |
+---
+
+## 1. 认证方式、自定义请求头、CSRF 与请求体上限
+
+### 会话 Cookie、令牌与协议头
+
+| 机制 | 字段名称 | 行为说明 |
 | :--- | :--- | :--- |
-| `Cookie: bryfo_session` | Web 与 `/api/v1` | `HttpOnly`、`SameSite=Lax`、7 天滑动续期 / 30 天硬上限（`COOKIE_SECURE=true` 时启用 `Secure`） |
-| `X-Bryfo-Step-Up: <token>` | 敏感用户操作与 `/admin/*` 写入 | 由 `POST /api/v1/auth/step-up` 签发的 10 分钟会话绑定令牌（单 `(user, IP)` 连续失败 5 次锁定） |
-| `Authorization: Bearer <token>` | `/mcp` 与 `/metrics` | 作用域受限的 MCP Token 或 Prometheus `METRICS_TOKEN` |
-| `X-Bryfo-Timezone` | `/api/v1` | 客户端 IANA 时区标识（如 `Asia/Shanghai`），用于早晚简报与定时上下文 |
+| **Web 会话 Cookie** | `bryfo_session` | `HttpOnly`、`SameSite=Lax`、7 天滑动续期（最长 30 天绝对上限）；当 `APP_PUBLIC_URL` 以 `https://` 开头时自动启用 `Secure`。重新登录会自动吊销旧会话。 |
+| **二次提权头** | `X-Bryfo-Step-Up: <token>` | 由 `POST /api/v1/auth/step-up` 签发的 10 分钟会话绑定令牌（15 分钟内连续失败 5 次锁定该 `(user, IP)` 15 分钟）。 |
+| **客户端时区头** | `X-Bryfo-Timezone` | IANA 标准时区名（如 `Asia/Shanghai`），用于早晚 AI 简报投递与定时上下文。 |
+| **多语言协商** | `Accept-Language` | 默认回退 `en`，支持 `zh-CN` 返回本地化错误提示与事务邮件。 |
+| **前后端版本对齐头** | `X-Bryfo-Web-Build`、`X-Bryfo-Web-Target-Since` | 供前端 PWA 检测后端滚动发版并平滑提示刷新。 |
+| **MCP 访问令牌** | `Authorization: Bearer bry_...` | 用于 `/mcp` 接口认证（单令牌限流 `120 次/分钟`，兼容旧版 `inl_` 前缀）。 |
+| **监控抓取令牌** | `Authorization: Bearer <METRICS_TOKEN>` | 用于 Prometheus 抓取 `GET /metrics`（亦支持管理员登录态访问）。 |
 
-## CSRF、请求体上限与统一错误格式
+### CSRF 保护、防爬虫索引与请求体限制
 
-- 所有基于 Cookie 的状态变更请求（`POST`、`PUT`、`PATCH`、`DELETE`）强制拒绝 `Sec-Fetch-Site: cross-site`，并校验 `Origin` / `Referer` 与 `APP_PUBLIC_URL` 一致。
-- 普通 JSON 请求体上限为 **`2 MiB`**；归档导入（`/api/v1/account/import`）上限为 **`256 MiB`** 与 `2,000` 封邮件。
-- 所有失败响应统一返回结构化 JSON（根据 `Accept-Language` 返回英文或简体中文兜底文案）：
+- **CSRF 校验（`CSRFMiddleware`）**：所有基于 Cookie 的 `POST`、`PUT`、`PATCH`、`DELETE` 请求均强制拦截 `Sec-Fetch-Site: cross-site`，并校验 `Origin` / `Referer` 与 `APP_PUBLIC_URL` 同源。
+  - **豁免路径**（采用独立签名或 Bearer 鉴权）：`/healthz`、`/readyz`、`/mcp`、`/mcp/*`、`/api/v1/payments/callback/*`、`/api/v1/webhooks/stripe`。
+- **体积上限**：普通 JSON 请求体上限 **`2 MiB`**；历史邮件导入接口 `POST /api/v1/account/import` 流式上限 **`256 MiB`** 且单次最多 **`2,000` 封邮件**。
+- **防搜索引擎收录**：SPA HTML 自动携带 `X-Robots-Tag: noindex, nofollow`，`GET /robots.txt` 返回 `User-agent: *\nDisallow: /`；未知的 `/api/*`、`/mcp/*` 与隐藏 `/.` 路径严格返回真实 `404`（绝不误回退 `200 index.html`）。
+
+---
+
+## 2. 统一错误信封与核心机器错误码
+
+所有失败响应统一经 `json.NewEncoder` 编码返回：
 
 ```json
 {
-  "code": "INSUFFICIENT_CREDITS",
-  "error": "可用 AI 积分不足，请充值或切换自有密钥（BYOK）。",
-  "details": {
-    "required": 2
-  }
+  "code": "STEP_UP_REQUIRED",
+  "error": "当前操作需要完成二次身份验证",
+  "details": {}
 }
 ```
 
-### 核心机器错误码速查
-
 | HTTP | `code` | 触发场景 |
+| :---: | :--- | :--- |
+| `400` | `VALIDATION_ERROR` | 参数格式不合法、未知 JSON 字段或枚举越界 |
+| `400` | `TOS_REQUIRED` | `cloud` 开放注册未勾选服务条款与隐私政策 |
+| `400` | `TURNSTILE_FAILED` | Cloudflare Turnstile 人机验证未通过 |
+| `400` | `EMAIL_NOT_VERIFIED` | 6 位邮箱验证码错误或已过期 |
+| `400` | `BYOK_SSRF_BLOCKED` | 用户 BYOK 地址解析命中内网/回环/云元数据网段 |
+| `400` | `API_KEY_REQUIRED_ON_ORIGIN_CHANGE` | 修改上游服务 Origin 地址时未重新输入密钥 |
+| `400` | `INSUFFICIENT_SENT_SAMPLES` | 已发送邮件不足 `3` 封，无法提取写作风格画像 |
+| `401` | `UNAUTHORIZED` | 会话缺失、过期或已被吊销 |
+| `402` | `INSUFFICIENT_CREDITS` | 站点 AI 可用积分低于模型最低起扣额度 `min_charge_credits` |
+| `403` | `FORBIDDEN` / `INVALID_INVITE` | 非管理员越权访问，或邀请码无效/已用尽 |
+| `403` | `IP_BLOCKED` / `EMAIL_DOMAIN_BLOCKED` | 命中 `/admin/security` 动态封禁黑名单 |
+| `403` | `STEP_UP_REQUIRED` | 缺少有效的 `X-Bryfo-Step-Up` 令牌 |
+| `403` | `STEP_UP_REAUTH_REQUIRED` | 未开 2FA 的 OIDC 会话登录已超过 `5` 分钟，需重新登录方可提权 |
+| `403` | `STORAGE_QUOTA_EXCEEDED` / `ACCOUNT_QUOTA_EXCEEDED` | 触达当前订阅套餐存储或邮箱数量上限 |
+| `409` | `EMAIL_EXISTS` | 邮箱地址已被注册 |
+| `409` | `DRAFT_ALREADY_SENDING` | 同一草稿正在投递中，防并发重发拦截 |
+| `409` | `PRORATION_STATE_CHANGED` | 升级折算下单期间订阅状态发生并发变更 |
+| `409` | `REFUND_INSUFFICIENT_CREDITS` | 订单赠送积分已被部分消耗（传入 `force: true` 可归零强制回滚） |
+| `409` | `REINDEX_ALREADY_RUNNING` | 后台正在执行 `pgvector` 向量重建任务 |
+| `429` | `RATE_LIMITED` | 触发 Redis 频率限制 |
+| `503` | `EMERGENCY_READ_ONLY` | 全站应急熔断开关生效（`outbound_smtp_paused`、`ai_disabled`、`mcp_disabled` 亦返回 `503`） |
+
+---
+
+## 3. Redis 接口限流全表
+
+| 限流作用域 / 路由 | 阈值规则 |
+| :--- | :--- |
+| `POST /api/v1/auth/login` | 单 IP `15 次 / 1 分钟` **且** 单邮箱哈希 `10 次 / 5 分钟` |
+| `GET /api/v1/auth/oidc/{start,callback}`、`POST /auth/oidc/totp` | 单 IP `20 次 / 1 分钟`（`/oidc/totp` 叠加 `15 次 / 1 分钟` 与单挑战 5 次上限） |
+| `POST /api/v1/auth/{register,reset-password}` | 单 IP `10 次 / 1 小时` |
+| `POST /api/v1/auth/{send-code,forgot-password}` | 单 IP `10 次 / 10 分钟` **且** 单邮箱 `5 次 / 10 分钟` |
+| `POST /api/v1/auth/totp/{enable,disable,recovery-codes}`、`PATCH /auth/password` | 单 `(user, IP)` `5 次 / 10 分钟` *（Valkey 故障时自动降级至有界内存桶）* |
+| `POST /api/v1/auth/step-up` | `10 次 / 15 分钟` + 连续 5 次失败锁定 15 分钟 |
+| `GET /api/v1/account/export` / `POST /api/v1/account/import` | 导出 `3 次 / 10 分钟` · 导入 `5 次 / 10 分钟` |
+| `GET /api/v1/proxy/image` | `120 次 / 1 分钟` |
+| `POST /api/v1/messages/send` / `POST /api/v1/attachments` | 发信 `20 次 / 1 分钟` · 上传附件 `30 次 / 1 分钟` |
+| `POST /api/v1/subscriptions/bulk-unsubscribe` / `POST /ai/my-style/learn` | `10 次 / 10 分钟` |
+| `POST /api/v1/billing/redeem` / `POST /billing/{orders,stripe/checkout}` | 兑换码 `5 次 / 10 分钟` · 下单 `10 次 / 10 分钟` |
+| AI 生成接口（`/ai/classify`、`/ai/summarize/*`、`/ai/compose`、`/ai/rules/generate`、`/ai/conversations/{id}/messages`） | `30 次 / 1 分钟`（手动生成简报 `/ai/digests/generate` 为 `10 次 / 10 分钟`） |
+| `ANY /mcp` 与 `/mcp/*` | 单 MCP 令牌 `120 次 / 1 分钟`（`rl:mcp:<tokenID>`） |
+
+---
+
+## 4. 全量 REST 路由目录
+
+### 4.1 探针、公开认证、OIDC 与支付回调
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/healthz` | 公开 | 进程存活探针（`APP_MODE=worker` 时亦在 `WORKER_METRICS_ADDR` 暴露） |
+| `GET` | `/readyz` | 公开 | PostgreSQL、Valkey 与优雅停机状态就绪检查 |
+| `GET` | `/robots.txt` | 公开 | 返回防爬虫收录策略 `Disallow: /` |
+| `GET` | `/metrics` | Bearer / 管理员 | Prometheus 指标暴露端点（`bryfo_*`） |
+| `GET` | `/api/v1/auth/providers` | 公开 | 返回启用的登录方式、部署模式、5 项熔断开关与全站维护横幅 |
+| `GET` | `/api/v1/public/plans` | 公开 | `BILLING_ENABLED=true` 时返回脱敏套餐目录（`active_subscribers = 0`） |
+| `POST` | `/api/v1/auth/login` | 公开 | 邮箱密码（+ 可选 TOTP/恢复码）登录并写入 `bryfo_session` |
+| `POST` | `/api/v1/auth/register` | 公开 | 邀请码注册（`self_hosted`）或邮箱验证码 + Turnstile 注册（`cloud`） |
+| `POST` | `/api/v1/auth/logout` | Cookie | 吊销当前会话并清除 Cookie |
+| `POST` | `/api/v1/auth/send-code` / `/forgot-password` / `/reset-password` | 公开 | 发送注册/重置验证码与完成密码重置 |
+| `GET` / `POST` | `GET /api/v1/auth/oidc/{start,callback}` · `POST /api/v1/auth/oidc/totp` | 公开 | OIDC 授权跳转、防接管回调与 2FA 二次验证挑战 |
+| `GET` | `/api/v1/accounts/oauth/{provider}/callback` | Cookie | 完成 `google` / `microsoft` 邮箱 XOAUTH2 授权绑定 |
+| `ANY` / `POST` | `ANY /api/v1/payments/callback/{provider}` · `POST /api/v1/webhooks/stripe` | 签名验签 | 支付宝、微信支付 V3、易支付与 Stripe 异步通知（豁免 CSRF） |
+
+### 4.2 账户安全、Step-Up、个人隐私与 GDPR（`/api/v1`）
+
+| 方法 | 路径 | Step-Up | 说明 |
+| :--- | :--- | :---: | :--- |
+| `GET` / `PATCH` | `GET /auth/me` · `PATCH /auth/password` | 否 | 获取当前用户信息；修改密码并吊销其余设备会话与 MCP 令牌 |
+| `POST` | `/auth/totp/{setup,enable,disable}` | 否 | 暂存 10m 待激活 TOTP 密钥、验证并签发 10 个恢复码、或解绑 2FA |
+| `POST` | `/auth/totp/recovery-codes` | **是** | 重新生成 10 个一次性 TOTP 恢复码 |
+| `POST` | `/auth/step-up` | 否 | 签发 10 分钟有效的 `X-Bryfo-Step-Up` 令牌 |
+| `GET` / `DELETE` | `/security/sessions` · `/security/sessions/{hash}` | 否 | 查看或踢下线指定登录设备会话 |
+| `POST` / `GET` | `POST /auth/account/delete`（**Step-Up**）· `GET /account/export`（**Step-Up**）· `POST /account/import` | 删号/导出：**是** | GDPR 级联彻底销户、导出 `.zip` 全量包、导入 `.eml`/`.mbox`/`.zip` |
+| `GET` / `PUT` / `POST` | `/privacy/my-config` · `/privacy/test` | 否 | 读取、保存或在线测试个人隐私覆盖层规则 |
+
+### 4.3 邮箱账号、会话、草稿、安静分流、规则、别名与推送（`/api/v1`）
+
+| 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| `400` | `VALIDATION_ERROR` / `BYOK_SSRF_BLOCKED` / `API_KEY_REQUIRED_ON_ORIGIN_CHANGE` | 参数校验失败、BYOK 命中内网/元数据地址拦截、更换上游端点未重传密钥 |
-| `402` | `INSUFFICIENT_CREDITS` | 平台 AI 积分余额不足（`cloud` 模式） |
-| `403` | `STEP_UP_REQUIRED` / `EMAIL_NOT_VERIFIED` / `STORAGE_QUOTA_EXCEEDED` | 缺少有效提权头、邮箱未验证或超出套餐存储上限 |
-| `409` | `PRORATION_STATE_CHANGED` / `IDEMPOTENCY_CONFLICT` | 结账期间底层订阅变动或同一幂等键请求参数不一致 |
-| `429` | `RATE_LIMITED` | 触发路由限流或 `(IP, 邮箱哈希)` 双维度限流 |
-| `503` | `EMERGENCY_READ_ONLY` | 管理员已开启全站紧急只读熔断 |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/accounts/presets` · `/accounts/oauth/providers` · `/accounts/oauth/{provider}/start` · `/accounts` · `/accounts/{id}` · `/accounts/{id}/{profile,sync,backfill}` | 邮局预设、XOAUTH2 启动、邮箱增删改、签名档配置、立即同步与历史回溯 |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/folders` · `/folders/{id}` · `GET /unread` · `/contacts` · `/contacts/{id}` | 自定义 IMAP 文件夹、未读统计与通讯录管理 |
+| `GET` / `PATCH` / `POST` / `DELETE` | `/threads` · `/threads/{id}` · `PATCH /threads/batch` · `POST /threads/move-folder` · `POST /threads/{id}/{snooze,followup,unsubscribe}` · `/threads/{id}/labels/{label_id}` · `/threads/{id}/notes` · `/notes/{id}` | 分页会话列表、批处理、移动、Snooze、跟进提醒、一键退订、标签与私密备注 |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/drafts` · `/drafts/{id}` · `POST /messages/send` · `GET /messages/scheduled` · `POST /messages/{id}/cancel-schedule` · `POST /send/cancel/{token}` · `GET /messages/{id}/raw` · `POST /messages/{id}/rsvp` · `/attachments` · `/attachments/{id}` | 草稿、即时/撤回/定时发信、下载 `.eml` 原文、iCal 日程回复与 `SandboxMediaCSP` 附件流 |
+| `GET` / `POST` / `PUT` / `PATCH` / `DELETE` | `/labels` · `/templates` · `/rules` · `/privacy/trusted-senders` · `GET /proxy/image` · `/aliases/provider` · `/aliases` · `/aliases/{id}` · `/subscriptions` · `/subscriptions/bulk-unsubscribe` · `/screener*` · `GET /feed` · `/push/*` · `GET /bimi/{domain}` | 标签、模板、过滤规则、远程图片代理、隐私别名、订阅体检、Screener、The Feed、Web Push 与 BIMI 图标 |
+
+### 4.4 AI 助手、混合检索、MCP 令牌与商业计费（`/api/v1`）
+
+| 方法 | 路径 | Step-Up | 说明 |
+| :--- | :--- | :---: | :--- |
+| `GET` / `PUT` / `POST` / `DELETE` | `/ai/{status,my-config,my-config/probe,my-style/learn,rules/generate,digests,digests/generate,classify,search,compose}` · `/ai/digests/{id}/archive-low-priority` · `/ai/summarize/{thread_id}` · `/ai/conversations*` | 否 | AI 状态、BYOK 配置与探测、写作风格学习、自然语言建规则、早晚简报、混合 RRF 检索与流式对话 |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/mcp/tokens`（**`POST`/`PATCH` 需 Step-Up**）· `/mcp/tokens/{id}` · `GET /mcp/pending` · `POST /mcp/pending/{id}/{approve,reject}` | `POST`/`PATCH`：**是** | `bry_` 令牌签发吊销及 `confirm_write` 人工审批 |
+| `GET` / `POST` / `DELETE` | `/billing/{summary,plans,packages,ledger,orders}` · `/billing/orders/{order_no}` · `/billing/orders/{order_no}/receipt` · `/billing/plan/{preview,downgrade}` · `/billing/stripe/{checkout,portal}` · `/billing/redeem` | 否 | 双币种套餐、折算预览、下单、HTML 收据与兑换码 |
+
+### 4.5 管理员控制面路由（`/api/v1/admin`，需 `role=admin`）
+
+所有管理端写操作（及 `GET /audit-logs/export`）均强制校验 **`X-Bryfo-Step-Up`**：
+
+- **用户、邀请码与安全防线**：`GET/POST/DELETE /invites`、`GET/POST/DELETE /users`、`POST /users/{id}/{verify-email,status,reset-password,disable-totp,revoke-sessions,credits}`、`PATCH /users/{id}/role`、`PUT /users/{id}/plan`、`GET/DELETE /users/{id}/{sessions,mcp-tokens}`、`GET/POST /users/{id}/mail-accounts*`、`GET/PUT/POST /smtp/*`、`GET/PUT/POST /security/oidc*`、`GET/PUT /security/{oauth,turnstile,alerts}`、`GET/POST/DELETE /security/blocklist*`、`GET /security/posture`、`GET /audit-logs*`、`GET/PUT /site-policy`。
+- **站点 AI、全局隐私与基础设施**：`GET/PATCH /ai/config`、`POST /ai/models/probe`、`GET /ai/models/lookup`、`POST /ai/classify`、`GET/POST/DELETE /ai/embeddings*`、`GET /ai/usage`、`PATCH /ai/limits`、`GET/PATCH/POST /privacy/{config,test,stats}`、`GET/POST /privacy/rules/{export,import}`、`GET /system/status`、`POST /system/queues/**`、`GET /metrics`、`GET /overview`、`GET /infra/storage`、`POST /infra/gc`、`GET/PUT/POST /infra/storage-config*`、`GET/PUT /infra/observability`。
+- **商业计费后台（`BILLING_ENABLED=true`）**：`GET/PUT /plans`、`GET/PUT /packages`、`GET/PUT/DELETE /ai/pricing*`、`GET /orders`、`POST /orders/{order_no}/{fulfill,refund}`、`GET/PUT /payments/config`、`GET/POST/DELETE /redeem-codes*`、`GET /users/{id}/ledger`。
+- **托管自建邮局控制面**：完整契约见 [托管邮局 API 契约](/zh/docs/api/mailserver-contract)。

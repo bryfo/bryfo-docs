@@ -1,15 +1,27 @@
 ---
-title: External MCP Agents, Themes & Shortcuts
-description: Connect Claude, Cursor, or Codex to /mcp with human-in-the-loop write approvals, switch theme skins, and master keyboard triage.
+title: External MCP Agents (/mcp), Themes, Push & Shortcuts
+description: Connect Claude Desktop, Claude Code, Cursor, and Codex to /mcp with human-approved write gates, explore all 12 tools, customize 5 theme skins, and master keyboard shortcuts.
 ---
 
-## Connecting External AI Agents (`/mcp`)
+Bryfo embeds a native **Streamable HTTP Model Context Protocol (MCP)** server (`bryfo-mail` `v0.2.0`) at `/mcp` — no local Node.js/Python bridge scripts or exposed IMAP passwords required.
 
-Bryfo embeds a **Streamable HTTP MCP server** (`bryfo-mail` `v0.2.0`) at `/mcp`.
+---
 
-1. Open **Settings → MCP** and click **Create Token** (requires `X-Bryfo-Step-Up` verification).
-2. Choose a scope, optional account subset, expiration, and **Apply Outbound Privacy Filter (`ON`)**.
-3. Add the snippet to Claude Desktop, Claude Code, Cursor, or Codex:
+## 1. Issue a Scoped `/mcp` Token (`Settings -> MCP`)
+
+1. Open **Settings -> MCP** and click **Create Token** (requires `X-Bryfo-Step-Up` verification via TOTP or password).
+2. Configure four safety boundaries on the token:
+   - **Capability Scope**: `read_only`, `draft_only`, `confirm_write` *(recommended)*, or `full`.
+   - **Allowed Mail Accounts**: Restrict the agent to specific mailbox UUIDs (e.g., work inbox only, hiding personal mail) or allow all connected accounts.
+   - **Apply Outbound Privacy Filter (`apply_privacy_filter`)**: Recommended **`ON`** — scrubs PII across JSON tool outputs (`walkAndMaskJSON`) before your external agent sees them.
+   - **Expiration**: Optional automatic expiry date.
+3. Copy the one-time `bry_...` Bearer token (`120 req/min` rate limit per token).
+
+---
+
+## 2. Ready-to-Paste MCP Client Configurations
+
+### Claude Desktop / Cursor (`mcp.json`)
 
 ```json
 {
@@ -17,38 +29,92 @@ Bryfo embeds a **Streamable HTTP MCP server** (`bryfo-mail` `v0.2.0`) at `/mcp`.
     "bryfo": {
       "url": "https://mail.example.com/mcp",
       "headers": {
-        "Authorization": "Bearer <YOUR_BRYFO_TOKEN>"
+        "Authorization": "Bearer bry_replace_with_your_token"
       }
     }
   }
 }
 ```
 
-### Scopes & Human Approval
+### Claude Code CLI
 
-| Scope | Read / Search (`list_*`, `search_emails`, `get_thread`) | `create_draft` | Write / Send (`send_email`, `archive_thread`, `trash_thread`, etc.) |
-| :--- | :--- | :--- | :--- |
+```bash
+claude mcp add --transport http bryfo https://mail.example.com/mcp \
+  --header "Authorization: Bearer bry_replace_with_your_token"
+```
+
+### OpenAI Codex CLI (`~/.codex/config.toml`)
+
+```toml
+[mcp_servers.bryfo]
+url = "https://mail.example.com/mcp"
+http_headers = { Authorization = "Bearer bry_replace_with_your_token" }
+```
+
+---
+
+## 3. Scopes, Prompt-Injection Isolation & Human Approval
+
+| Scope | Discovery & Search | `create_draft` | Mutating & Outbound Tools (`send_email`, `archive_thread`, `trash_thread`, `delete_thread`, etc.) |
+| :--- | :---: | :---: | :--- |
 | `read_only` | Allowed | Blocked | Blocked |
 | `draft_only` | Allowed | Allowed | Blocked |
-| `confirm_write` *(Recommended)* | Allowed | Allowed | Queues action in **MCP Approvals** for explicit human Approve / Reject |
-| `full` | Allowed | Allowed | Executes immediately on allowed accounts |
+| `confirm_write` *(Recommended)* | Allowed | Allowed | Staged in `mcp_pending_actions` (`15m` TTL) + live `mcp.pending_action` SSE prompt for human **Approve / Reject** in Bryfo UI |
+| `full` | Allowed | Allowed | Executed immediately within `allowed_account_ids` |
 
-All email content returned over `/mcp` is isolated inside `` `<untrusted_email_content>` `` tags to mitigate indirect prompt injection.
+- **Prompt-Injection Delimiters**: Every untrusted email subject, sender name, and body returned by `get_thread` or `search_emails` is wrapped inside explicit `<untrusted_email_content>` XML tags so malicious instructions hidden inside incoming spam cannot hijack your agent.
 
-## Appearance, PWA & Keyboard Shortcuts
+### Complete `bryfo-mail` Tool Reference (12 Tools)
 
-- **5 Theme Skins × 3 Modes**: `High Contrast` (default WCAG AAA), `Default`, `Glass`, `Mouve`, and `Brutalism` across `Light`, `Dark`, and `System`.
-- **Offline PWA & GDPR Portability**: Installable desktop/mobile PWA with VAPID Web Push quiet hours, plus one-click `.zip` GDPR archive export (`POST /api/v1/account/export`).
+| Tool | Minimum Scope | Key Arguments | Behavior |
+| :--- | :--- | :--- | :--- |
+| `list_accounts` | `read_only` | — | Lists connected accounts permitted by `allowed_account_ids` |
+| `list_threads` | `read_only` | `folder?`, `account_id?`, `unread_only?`, `category?`, `limit?` | Lists paginated thread summaries |
+| `search_emails` | `read_only` | `query`, `account_id?`, `limit?` | Runs hybrid `pg_trgm` + `pgvector` RRF search with operators |
+| `get_thread` | `read_only` | `thread_id` | Returns full thread messages wrapped in `<untrusted_email_content>` |
+| `create_draft` | `draft_only` | `account_id`, `to`, `cc?`, `subject`, `body_text`, `reply_to_message_id?` | Creates an unsent draft in Bryfo |
+| `apply_label` | `confirm_write` / `full` | `thread_id`, `label_id`, `remove?` | Attaches or removes a user label |
+| `mark_read` | `confirm_write` / `full` | `thread_id`, `read` | Marks a thread read or unread (synced to IMAP) |
+| `archive_thread` | `confirm_write` / `full` | `thread_id` | Archives thread out of `Inbox` |
+| `snooze_thread` | `confirm_write` / `full` | `thread_id`, `until` (RFC 3339) | Snoozes thread until target timestamp |
+| `trash_thread` | `confirm_write` / `full` | `thread_id` | Moves thread to `Trash` |
+| `send_email` | `confirm_write` / `full` | `account_id`, `to`, `cc?`, `subject`, `body_text`, `reply_to_message_id?` | Dispatches email via SMTP (or queues 15m human approval under `confirm_write`) |
+| `delete_thread` | `confirm_write` / `full` | `thread_id` | Permanently deletes a thread |
+
+---
+
+## 4. Theme Skins, Offline PWA & Web Push Quiet Hours
+
+- **5 Theme Skins × 3 Color Modes (`Light`, `Dark`, `System`)**:
+  - `Contrast` *(WCAG AAA high-contrast crisp `1.5px` borders)*
+  - `Default` *(Clean neutral workspace)*
+  - `Glass` *(Translucent layered surfaces)*
+  - `Mouve` *(Warm editorial palette)*
+  - `Brutalism` *(Bold geometric borders and stark contrast)*
+- **Installable PWA**: Click **Install App** in desktop Chrome/Edge/Safari or **Add to Home Screen** on iOS/Android for standalone windowing and automatic build-skew update prompts.
+- **VAPID Web Push & Quiet Hours (`Settings -> Notifications`)**: Subscribe per browser device, filter notifications to primary/VIP mail only, and set timezone-aware daily **Quiet Hours** so late-night emails stay silent.
+
+---
+
+## 5. Complete Keyboard Shortcuts Cheat Sheet
+
+Press **`?`** anywhere outside text inputs to display the in-app shortcut overlay:
 
 | Shortcut | Action |
 | :--- | :--- |
-| `⌘ K` / `Ctrl K` | Open Command Palette |
-| `⌘ J` / `Ctrl J` | Toggle AI Assistant Sidebar |
-| `⌘ B` / `Ctrl B` | Collapse / expand navigation sidebar |
-| `C` | Compose new email |
+| `Cmd K` / `Ctrl K` | Open Command Palette (jump to folders, accounts, Subscriptions, settings, or themes) |
+| `Cmd J` / `Ctrl J` | Toggle AI Assistant Sidebar |
+| `Cmd B` / `Ctrl B` | Collapse / expand left navigation sidebar |
+| `C` | Open new message composer |
 | `/` | Focus hybrid search input |
-| `J` / `K` | Next / previous thread |
-| `E` | Archive selected thread |
-| `S` | Star / unstar selected thread |
-| `⌘ ↵` / `Ctrl ↵` | Send message or reply |
-| `?` | Show keyboard shortcuts dialog |
+| `J` / `K` | Move selection to next / previous thread |
+| `Enter` / `O` | Open selected thread |
+| `R` / `A` | Reply / Reply All to active thread |
+| `F` | Forward active message |
+| `E` | Archive selected thread(s) |
+| `S` | Toggle star on selected thread(s) |
+| `U` | Toggle read / unread state |
+| `#` / `Delete` | Move selected thread(s) to Trash |
+| `Cmd Enter` / `Ctrl Enter` | Send email from composer |
+| `Esc` | Close active modal, command palette, or search focus |
+| `?` | Show keyboard shortcuts reference |

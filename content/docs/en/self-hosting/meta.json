@@ -1,10 +1,11 @@
 {
   "title": "Self-Hosting & Admin",
-  "description": "4-variable Docker deployment, /admin control plane, Stalwart & SRE runbook",
+  "description": "Docker deployment, initial admin setup, environment variables, /admin console, Stalwart & SRE runbook",
   "icon": "Server",
   "root": true,
   "pages": [
     "index",
+    "environment-variables",
     "production-hardening",
     "admin-console",
     "stalwart-mailserver",

@@ -1,33 +1,86 @@
 ---
-title: 混合搜索、AI 隐私护盾与 0 积分 BYOK
-description: 搜索算子速查、附件全文与向量检索、双向 PII 脱敏沙盒、个人文风学习与自有密钥接入。
+title: 混合检索、双向 PII 隐私护盾与 0 积分 BYOK
+description: 详解高级搜索算子、本地附件正文索引、7 类敏感信息脱敏前后对照实例、个人写作风格学习以及 0 平台积分消耗的 BYOK 配置。
 ---
 
-## 混合搜索与高级算子
+Bryfo 将 PostgreSQL `pg_trgm` 词法匹配与 `pgvector` HNSW 语义向量检索融合重排，同时通过纯 Go 双向隐私引擎确保发往外部大模型的请求不含真实隐私数据。
 
-在工作台任意位置按 `/` 聚焦搜索框，支持结构化过滤算子与 **`pg_trgm` 字面检索 + `pgvector` HNSW 语义检索 RRF（`k=60`）融合排序**：
+---
 
-| 算子 | 示例 | 匹配范围 |
+## 1. 混合检索与结构化搜索算子（快捷键 `/`）
+
+在任意非输入焦点处按 **`/`** 即可唤起搜索栏（`GET /api/v1/ai/search`）。系统通过 **RRF 倒数秩融合（`k=60`，语义权重 `1.2x`）** 同时合并关键词精确匹配与跨语言语义检索结果。
+
+### 搜索高级算子速查表
+
+| 算子 | 语法示例 | 匹配逻辑 |
 | :--- | :--- | :--- |
-| `from:` | `from:alice@example.com` `from:"Alice Chen"` | 发件人邮箱或显示名 |
-| `to:` | `to:finance@example.com` | `To` 或 `Cc` 收件人 |
-| `subject:` | `subject:"Q4 预算"` | 邮件主题子串 |
-| `has:attachment` | `has:attachment`（或 `files`） | 含非内联文件附件的会话 |
-| `is:` | `is:unread`、`is:read`、`is:starred`、`is:unstarred` | 已读/未读或星标状态 |
-| `after:` / `before:` | `after:2026-01-01 before:2026-12-31` | 会话时间范围过滤 |
-| `"..."` | `"年度主服务协议"` | 精确短语匹配 |
+| `from:` | `from:alice@example.com` · `from:"陈晓"` | 匹配发件人邮箱地址或显示名称（忽略大小写） |
+| `to:` | `to:finance@example.com` | 匹配 `To` 主送或 `Cc` 抄送收件人 |
+| `subject:` | `subject:"Q4 预算审批"` | 仅匹配邮件主题行 |
+| `has:` | `has:attachment`（亦支持 `attachments`、`file`、`files`） | 仅筛选包含非内联文件附件的会话 |
+| `is:` | `is:unread` · `is:read` · `is:starred` · `is:unstarred` | 按未读/已读、星标状态过滤 |
+| `after:` | `after:2026-01-01` | 筛选更新于指定日期当日及之后的会话（`YYYY-MM-DD` 或 RFC 3339） |
+| `before:` | `before:2026-12-31` | 筛选早于指定日期的会话 |
+| `"..."` | `"年度技术服务合同"` | 保留双引号内完整词组匹配，同时叠加语义召回 |
 
-小于等于 **`2 MiB`** 的本地非内联附件（`.txt`、`.csv`、`.html`、`.docx`、`.xlsx`、`.pptx`、`.pdf`）会在入库时通过纯 Go 流式提取正文（含 `8 MiB` 解压防炸弹保护与 `4,000` 字符上限），无需外部解析服务即可直接搜到附件内容。
+**组合查询示例**：
 
-## 双向 PII 隐私脱敏引擎
+```text
+from:billing@vendor.example has:attachment after:2026-06-01 "年度续费账单"
+```
 
-1. **全站强制基线**：所有发往云端大模型的提示词与工具输出先经过 7 类校验器脱敏（邮箱 `EMAIL`、电话 `PHONE`、校验位身份证 `ID_CARD`、Luhn 银行卡 `BANK_CARD`、上下文验证码 `OTP`、`SECRET` 密钥/JWT/私钥/数据库连接串、`IP`）。
-2. **个人隐私增强（`设置 → 个人隐私增强`）**：可叠加自定义正则规则（如内部项目代号、客户编号），并在右侧 **实时脱敏预览沙盒**（`POST /api/v1/privacy/try-it`）当场验证效果。
-3. **流式无感还原**：占位映射加密保存在 Valkey 会话键（`privacy:sess:*`）中，模型流式返回时由 `StreamUnmasker` 实时还原真实值。
+### 本地附件内容自动提取索引
+对体积 **`<= 2 MiB`** 的非内联本地常见文档（`.txt`、`.csv`、`.html`、`.docx`、`.xlsx`、`.pptx`、`.pdf`），后台采用纯 Go 流式提取正文（设 `8 MiB` 解压防炸弹上限与单封邮件 `4,000` 字符截断），无需点开附件即可直接搜到合同条款或表格内容。
 
-## 个人文风学习、预拟草稿与 0 积分 BYOK
+---
 
-- **个人写作风格学习（`设置 → 我的 AI`）**：抽样已发送邮件（需 `>= 3` 封），自动剥离引用与签名并强制脱敏后提炼语气画像，随时可查看和手改。
-- **可选自动预拟回复**：默认关闭（`auto_predraft_enabled = false`）；开启后仅对需要回复的收件箱会话生成 **未发送草稿**（`is_ai_predraft = true`，绝不自动发出）。
-- **自然语言生成规则（`设置 → 邮件规则`）**：用一句话描述分流条件，自动编译为确定性的 `MailRuleInput` 预览。
-- **`0` 积分自有密钥（BYOK）**：在 **设置 → 我的 AI** 切换至 BYOK 模式并填入公网 HTTPS OpenAI 兼容接口密钥（`KeyRing` 加密存储、`ForcePublicOnly: true` 防内网探测，云模式下消耗 **`0` 平台积分**）。
+## 2. 双向 PII 隐私护盾工作原理与脱敏实例
+
+无论是站点模型池还是你自己的 BYOK，邮件与提问在离开服务器前都会经过 `backend/internal/privacy/` 的 7 类内置校验器 + 个人自定义规则脱敏；真实值与替身映射表经 AES-256-GCM 加密暂存于 Valkey（`privacy:sess:*`，`24` 小时自动过期），模型流式吐字时由 `StreamUnmasker` 实时无感还原。
+
+### 7 类内置校验器脱敏前后对照表
+
+| 类别 | 原始邮件/提问文本示例 | 发往大模型内容（`obfuscate` 拟真模式） | 发往大模型内容（`placeholder` 占位模式） | 识别与数学校验规则 |
+| :--- | :--- | :--- | :--- | :--- |
+| `EMAIL` | `alice.chen@example.com` | `u_8f3a19c2@example.invalid` | `{{EMAIL_8f3a19c2}}` | RFC 邮箱语法 + 同一会话确定性映射 |
+| `PHONE` | `+86 138 0013 8000` | `+86 139 4820 1934` | `{{PHONE_41b9e02a}}` | 国际区号与号段位数特征校验 |
+| `ID_CARD` | `11010519900307887X` | `110105199001014239` | `{{ID_CARD_7c02d11f}}` | GB 11643-1999 18 位身份证校验位算法验证 |
+| `BANK_CARD` | `4532 0151 1283 0366` | `4532 7820 4910 3812` | `{{BANK_CARD_92ae10b4}}` | 13–19 位卡号 Luhn 模 10 校验位验证 |
+| `OTP` | `您的登录验证码为 849201` | `您的登录验证码为 [OTP_1]` | `您的登录验证码为 {{OTP_1a9f0021}}` | 上下文关键词门控（含“验证码/OTP/code”等才替换，不误伤普通金额数字） |
+| `SECRET` | `sk-proj-abc...` / JWT / `postgres://...` / PEM 私钥 | `[REDACTED_SECRET_1]` | `{{SECRET_55d8c301}}` | 密钥前缀、JWT 三段结构、数据库连接串与 PEM 块检测 |
+| `IP` | `198.51.100.42` | `192.0.2.18` | `{{IP_30f1a88c}}` | 标准 IPv4 / IPv6 字面量校验 |
+
+### 自定义个人隐私覆盖层（`设置 -> 个人隐私`）
+
+你可以在全站基线之上追加 **Go RE2 正则规则**与信任白名单（只增不减，无法削弱全站强制基线）：
+
+- **内部客户号 / 工单号**：`\bCUS-[0-9]{6,10}\b`
+- **保密项目代号**：`(?i)\b(昆仑计划|Project\s+Apollo)\b`
+- **内部合同编号**：`\bHT-20[0-9]{2}-[A-Z0-9]{5}\b`
+
+保存前可在页面下方的 **交互式脱敏演练场**（`POST /api/v1/privacy/test`）粘贴真实样本文本即时预览替换效果。
+
+---
+
+## 3. 个人写作风格学习与预拟回复草稿（`设置 -> 我的 AI`）
+
+- **从已发送邮件学习语气（`POST /api/v1/ai/my-style/learn`）**：需至少 **`3` 封已发送邮件**（不足时返回 `400 INSUFFICIENT_SENT_SAMPLES`）。系统会自动剥离历史引用楼层与签名档，**先执行强制 PII 脱敏**，再提炼你的称呼习惯、句式长短与落款风格，生成可随时手动编辑或关闭的风格画像。
+- **收信自动预拟草稿（`auto_predraft_enabled`）**：默认关闭。开启后，针对主收件箱中需要回复的来信，后台会按你的个人语气预先生成一份回复草稿（`is_ai_predraft = true`）。**系统绝不会自动替你发出任何邮件** —— 你可在阅读器顶部横幅中审阅修改后发送，或一键丢弃。
+
+---
+
+## 4. 0 积分消耗自带密钥（BYOK）配置指南
+
+在 **设置 -> 我的 AI** 中将模式切换为 **自带密钥（BYOK）**，即可直接接入任意兼容 OpenAI Chat Completions 协议的公网 HTTPS 服务商：
+
+| 服务商 | 接口根地址（`byok_base_url`） | 常用对话模型示例 | 常用轻量分类模型示例 |
+| :--- | :--- | :--- | :--- |
+| **OpenAI** | `https://api.openai.com/v1` | `gpt-4.1-mini` | `gpt-4.1-nano` |
+| **OpenRouter** | `https://openrouter.ai/api/v1` | `anthropic/claude-sonnet-4` | `openai/gpt-4.1-nano` |
+| **DeepSeek** | `https://api.deepseek.com/v1` | `deepseek-chat` | `deepseek-chat` |
+| **Google Gemini（兼容端点）** | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-2.5-flash` | `gemini-2.5-flash-lite` |
+
+- **0 平台积分消耗**：在多租户 `cloud` 模式下，使用 BYOK 调用对话、摘要、写信与分类**消耗 0 平台积分**。
+- **双向隐私脱敏照常生效**：BYOK 请求同样先在本地完成 PII 脱敏与流式还原。
+- **强制纯公网安全限制**：为彻底杜绝 SSRF 打穿内网，个人 BYOK 无论在 `cloud` 还是 `self_hosted` 模式下均强制走 `strictPublicOnlyDialer`（`ForcePublicOnly: true`），填入 `127.0.0.1` 或 `192.168.x.x` 会返回 `400 BYOK_SSRF_BLOCKED`。（自托管管理员若需接入局域网 Ollama / vLLM，请前往 `/admin/ai` 配置为全站共享的**站点 AI**。）
