@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Bryfo HTTP, SSE, MCP & Managed Mailserver API
-  version: 0.2.1
+  version: 0.2.4
   description: >
     Interactive OpenAPI 3.1 specification for Bryfo's HTTP REST (`/api/v1`), Server-Sent Events
     (`/api/v1/events`), Streamable HTTP Model Context Protocol (`/mcp`), Billing, Admin Control
