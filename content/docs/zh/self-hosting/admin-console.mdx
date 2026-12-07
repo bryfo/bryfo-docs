@@ -100,6 +100,7 @@ Bryfo 内置全屏 `/admin/*` 管理控制台，支持**不改 `.env`、不重�
 1. **三大模型槽位分工**：
    - **默认对话模型（Chat / Summarize / Compose）**：驱动右侧 AI 隐私助手、邮件摘要、AI 帮写、每日早晚 `AI 简报` 及个人写作风格提炼（推荐 `gpt-4.1-mini`、`claude-sonnet-4`、`deepseek-chat` 或 `gemini-2.5-flash`）。
    - **默认分类模型（Classification）**：驱动新收邮件后台五分类（`primary` / `updates` / `newsletters` / `promotions` / `social`）与自然语言建规则，推荐高并发低延迟轻量模型（如 `gpt-4.1-nano`、`gemini-2.5-flash-lite`）。
+   - **Jev 高速决策引擎（System One，可选增强）**：开启并填入 `https://api.typesafe.ai/v1` 与 `apikey_...` 后，自动以百毫秒级单次 `/v1/systemone` 前向决策接管高频后台分拣（单次并行输出五分类、零明文验证码槽位校准概率、自动预拟稿 `needs_reply` 前置门控与防注入安检），异常时自动无缝回退至默认分类模型。
    - **语义向量模型（Embedding）**：驱动搜索栏 `AI Search` 跨语言语义检索与混合重排（若暂未配置，普通关键词与 `from:`/`has:` 等结构化算子搜索照常可用）。支持任意兼容 OpenAI `/v1/embeddings` 的接口：
      - 维度 `<= 2000`（如 `bge-m3` `1024` 维、`text-embedding-3-small` `1536` 维）：自动构建 `pgvector` 标准 `vector` HNSW 索引；
      - 维度 `2001–4000`（如 `text-embedding-3-large` `3072` 维、`gemini-embedding-001` `3072` 维）：自动构建 `halfvec` 半精度 HNSW 索引（突破标准 `vector` 2000 维索引上限）。

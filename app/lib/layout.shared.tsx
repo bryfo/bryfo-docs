@@ -15,7 +15,7 @@ export function baseOptions(locale: AppLocale = 'en'): BaseLayoutProps {
           <BryfoLogo className="size-6 shrink-0" />
           <span>{appName}</span>
           <span className="rounded-md border border-fd-border bg-fd-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-fd-muted-foreground">
-            v0.2.2
+            v0.2.3
           </span>
         </span>
       ),
