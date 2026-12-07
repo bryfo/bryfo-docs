@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Bryfo HTTP, SSE, MCP & Managed Mailserver API
-  version: 0.2.4
+  version: 0.2.5
   description: >
     Interactive OpenAPI 3.1 specification for Bryfo's HTTP REST (`/api/v1`), Server-Sent Events
     (`/api/v1/events`), Streamable HTTP Model Context Protocol (`/mcp`), Billing, Admin Control
@@ -232,6 +232,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+  /api/v1/auth/profile:
+    patch:
+      operationId: updateCurrentUserProfile
+      tags: [Authentication]
+      summary: Update current user display name (up to 64 runes, control characters rejected)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [display_name]
+              properties:
+                display_name:
+                  type: string
+                  maxLength: 64
+      responses:
+        '200':
+          description: Updated user profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    $ref: '#/components/schemas/User'
+        '400':
+          description: Invalid display name
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/auth/step-up:
     post:
       operationId: issueStepUpToken
